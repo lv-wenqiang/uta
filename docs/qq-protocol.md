@@ -171,6 +171,35 @@ module/method：`music.search.SearchCgiService` / `DoSearchForQQMusicMobile`
   Rust 版遇到非 JSON 响应即放弃整个 xcvts 接口（不再试其他档）。
 - apiKey 见 `qq.py` `_parsewithxcvtsapi` 的 `REQUEST_KEYS`（`"charlespikachu" + base64(key)`，去掉前 14 字符再 b64 解码）。**这是原作者申请的 key，Rust 版只从配置文件读取，不要硬编码进源码。**
 
+### 3.2b tang（Python L2，Rust 版作为 vkeys 的无损备用源）
+
+`GET https://tang.api.s01s.cn/music_open_api.php?mid={mid}`（无鉴权，单次约 1s）
+
+- 一次返回全部品质（实测夜曲）：
+
+  | 字段 | 文件 | 说明 |
+  |---|---|---|
+  | `song_play_url_pq` | `Q000….flac`，923kbps | 全景声，与 vkeys 13 档同一文件 |
+  | `song_play_url_sq` | `F000….flac`，944kbps | SQ 无损，与 vkeys 10 档同一文件 |
+  | `song_play_url_accom` | `O801003KMMlh4Cgwwk.ogg` | ⚠️ media mid 与原曲不同，是**伴奏**，不能用 |
+  | `song_play_url_hq` / `_standard` / `_fq` | C600 / C400 / C200 `.m4a` | ≤192k，会被低质过滤丢弃 |
+
+  链接域名为 `isure6.stream.qqmusic.qq.com`。另有 `song_size_*`、`kbps_*`、`song_name`、`album_name` 等字段。没有臻品母带（AI00）。
+- 免费歌 `sq`/`pq` 为空串；不存在的 mid 各字段为 null，HTTP 仍是 200。
+- ⚠️ **限流**：被限流时返回 HTTP 200 + 纯文本"请求过于频繁"。实测串行、并发 2 都正常，并发 8 会被限流；
+  另有时间窗口内的总量配额：实测连续三轮（10、10、20 首）中第一轮全部成功，第二轮约 7 首后开始被限，
+  第三轮全部被限；具体配额与恢复时间尚未测准。
+  Rust 版：全局最多 2 个并发请求；被限流时退避重试（1.5s、3s），仍失败则本次运行熔断不再请求。
+- Rust 版 L1 顺序：vkeys → tang → xcvts，拿到 SQ 及以上即停；否则继续问下一个，取档位最高的。
+  只开 tang 时（模拟 vkeys 失效）十一月的萧邦 10 首全部拿到全景声 / SQ。
+- 同一后端的 `api.nki.pw`（需 key）与 `api.hk0.cc` 响应格式相同但每次 11–13s，不接入。
+
+### 3.2c 其他 L1 现状（2026-10-08）
+
+- `api.317ak.com`：网站在，接口带 Python 版两把 ckey 均返回 **403**（key 失效）。
+- `api.xingmian.bbroot.com`：接口 **404**，域名首页已无法连接。
+- L2 的 `api.chksz.com` 读超时（>20s）；`qqovo.top` 返回 403 `{"error": "请求无效，请刷新页面后重试"}`。
+
 ### 3.3 官方 GetVkey（兜底；有登录凭据时是唯一路径）
 
 `POST musicu.fcg`，module/method：`music.vkey.GetVkey` / `UrlGetVkey`，`comm.ct = "19"`
@@ -292,6 +321,19 @@ Rust 版 `uta album` 下载到 `<输出目录>/<歌手> - <专辑名>/`，文件
 ---
 
 ## 6. 下载与后处理
+
+### 断点续传（Rust 版，实测 2026-10-08）
+
+- `ws.stream.qqmusic.qq.com` 与 `isure6.stream.qqmusic.qq.com` 都支持 Range：`Range: bytes=1000-1999` → `206`，
+  `Content-Range: bytes 1000-1999/26691277`；开放区间 `bytes=N-` 也可以。
+- `ETag` 是内容哈希，两个域名对同一文件给出相同 ETag；`Last-Modified` 也一致。
+- `If-Range: <ETag>`：一致 → 206；不一致 → 200 返回整个文件。起点等于文件长度 → `416`。
+- Rust 版：首次下载把 ETag 存到 `<文件>.part.etag`；之后（同次重试或下次运行，即使 vkey 已换）发
+  `Range: bytes=<已有>-` + `If-Range`，206 则追加，200 则从头写，416 则清除后重下。
+  下载失败与 Ctrl-C 都保留 `.part` + `.etag`；写标签/改名失败（文件可能已损坏）才删除。
+- 真实验证：母带夜曲下载到 8.3MB 时 Ctrl-C，重新运行从 7.9MB 处续传（BufWriter 未落盘的部分会重下），
+  成品音频数据（跳过元数据块）的 SHA-256 与完整下载的一致。
+
 
 - 下载：流式 GET，header `Referer: http://y.qq.com` + 浏览器 UA；失败可重试一次。
 - Rust 版超时：臻品母带单首 150–200MB，无法套用 15s 总超时；下载请求改为"连接 5s + 读取空闲 15s"

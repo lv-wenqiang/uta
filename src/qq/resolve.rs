@@ -1,8 +1,10 @@
 //! 取下载直链：L1（vkeys → xcvts）优先，官方 GetVkey 兜底。
 
+use std::time::Duration;
+
 use serde::Serialize;
 use serde_json::{Value, json};
-use tracing::debug;
+use tracing::{debug, warn};
 
 use super::Session;
 use super::api::random_guid;
@@ -107,6 +109,7 @@ const SUFFICIENT_EXTS: &[&str] = &["flac", "ogg"];
 #[serde(rename_all = "lowercase")]
 pub enum Source {
     Vkeys,
+    Tang,
     Xcvts,
     Official,
 }
@@ -115,6 +118,7 @@ impl std::fmt::Display for Source {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Source::Vkeys => "vkeys",
+            Source::Tang => "tang",
             Source::Xcvts => "xcvts",
             Source::Official => "官方",
         })
@@ -226,17 +230,116 @@ async fn via_xcvts(session: &Session, song: &Song, max_level: Level) -> Option<R
     None
 }
 
-/// L1：vkeys → xcvts。
-async fn via_l1(session: &Session, song: &Song, max_level: Level) -> Option<Resolved> {
-    if session.config.vkeys.enabled()
-        && let Some(r) = via_vkeys(session, song, max_level).await
-    {
-        return Some(r);
+/// tang 响应里可用的字段（从高到低）。实测还有 `song_play_url_accom`，
+/// 但它的 media mid 与原曲不同，是**伴奏**，不能用；hq/standard/fq 都是 ≤192k 的 m4a，会被低质过滤丢弃。
+const TANG_FIELDS: &[(&str, &str, Level)] = &[
+    ("song_play_url_pq", "全景声", Level::Atmos),
+    ("song_play_url_sq", "SQ无损", Level::Sq),
+];
+
+/// 从 tang 响应中按档位从高到低取出 (说明, 档位, URL)。
+pub fn tang_urls(v: &Value, max_level: Level) -> Vec<(&'static str, Level, String)> {
+    TANG_FIELDS
+        .iter()
+        .filter(|f| f.2 <= max_level)
+        .filter_map(|&(field, label, level)| {
+            let url = v.get(field)?.as_str()?;
+            url.starts_with("http")
+                .then(|| (label, level, url.to_string()))
+        })
+        .collect()
+}
+
+/// tang 被限流时返回 HTTP 200 + 纯文本"请求过于频繁"。
+pub fn tang_rate_limited(body: &str) -> bool {
+    let b = body.trim_start();
+    !b.starts_with('{') && b.contains("频繁")
+}
+
+/// 请求 tang：全局并发受限；被限流时退避重试，重试耗尽则熔断（本次运行不再请求）。
+async fn tang_json(session: &Session, mid: &str) -> Option<Value> {
+    use std::sync::atomic::Ordering;
+    const ATTEMPTS: u64 = 3;
+    let url = session.config.tang.url.trim();
+    for attempt in 1..=ATTEMPTS {
+        if session.tang_exhausted.load(Ordering::Relaxed) {
+            return None;
+        }
+        let text = {
+            let _permit = session.tang_permits.acquire().await.ok()?;
+            let resp = match crate::net::send(session.client.get(url).query(&[("mid", mid)])).await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    debug!(mid, "tang 请求失败: {e}");
+                    return None;
+                }
+            };
+            resp.text().await.ok()?
+        };
+        if tang_rate_limited(&text) {
+            debug!(mid, attempt, "tang 限流，稍后重试");
+            if attempt < ATTEMPTS {
+                tokio::time::sleep(Duration::from_millis(1500 * attempt)).await;
+            }
+            continue;
+        }
+        return match serde_json::from_str(&text) {
+            Ok(v) => Some(v),
+            Err(_) => {
+                let head: String = text.chars().take(80).collect();
+                debug!(mid, "tang 响应不是有效 JSON: {head}");
+                None
+            }
+        };
     }
-    if session.config.xcvts.enabled() {
-        return via_xcvts(session, song, max_level).await;
+    // 只在第一次熔断时提示
+    if !session.tang_exhausted.swap(true, Ordering::Relaxed) {
+        warn!("tang 请求过于频繁，本次运行不再使用 tang（配额通常几分钟后恢复）");
     }
     None
+}
+
+async fn via_tang(session: &Session, song: &Song, max_level: Level) -> Option<Resolved> {
+    let v = tang_json(session, &song.mid).await?;
+    for (label, level, url) in tang_urls(&v, max_level) {
+        if let Some(p) = accept(session, song, &url, true).await {
+            return Some(Resolved {
+                source: Source::Tang,
+                quality: label.to_string(),
+                level,
+                probe: p,
+            });
+        }
+    }
+    debug!(mid = %song.mid, "tang 无可用链接");
+    None
+}
+
+/// L1：vkeys → tang → xcvts。拿到 SQ 及以上即停；否则继续问下一个，取档位最高的。
+async fn via_l1(session: &Session, song: &Song, max_level: Level) -> Option<Resolved> {
+    let cfg = &session.config;
+    let mut best: Option<Resolved> = None;
+    for source in [Source::Vkeys, Source::Tang, Source::Xcvts] {
+        if best
+            .as_ref()
+            .is_some_and(|b| b.level >= Level::Sq.min(max_level))
+        {
+            break;
+        }
+        let r = match source {
+            Source::Vkeys if cfg.vkeys.enabled() => via_vkeys(session, song, max_level).await,
+            Source::Tang if cfg.tang.enabled() => via_tang(session, song, max_level).await,
+            Source::Xcvts if cfg.xcvts.enabled() => via_xcvts(session, song, max_level).await,
+            _ => None,
+        };
+        if let Some(r) = r
+            && best.as_ref().is_none_or(|b| r.level > b.level)
+        {
+            best = Some(r);
+        }
+    }
+    best
 }
 
 /// 官方 GetVkey 的请求参数：一次请求带上全部品质的文件名。
@@ -364,6 +467,42 @@ mod tests {
             .map(|q| q.0)
             .collect();
         assert_eq!(sq, [10, 9, 8]);
+    }
+
+    #[test]
+    fn tang_rate_limit_detection() {
+        assert!(tang_rate_limited("请求过于频繁"));
+        assert!(tang_rate_limited("  请求过于频繁，请稍后再试"));
+        assert!(!tang_rate_limited(r#"{"song_name": "夜曲"}"#));
+        // 正常 JSON 里歌名恰好含"频繁"不能误判
+        assert!(!tang_rate_limited(r#"{"song_name": "频繁"}"#));
+    }
+
+    #[test]
+    fn tang_fields() {
+        // 实测字段（2026-10-08，夜曲）
+        let v = json!({
+            "song_play_url_sq": "http://isure6.stream.qqmusic.qq.com/F0000024jrso28p8VA.flac?vkey=1",
+            "song_play_url_pq": "http://isure6.stream.qqmusic.qq.com/Q000003nAlv92U3mOy.flac?vkey=2",
+            "song_play_url_accom": "http://isure6.stream.qqmusic.qq.com/O801003KMMlh4Cgwwk.ogg?vkey=3",
+            "song_play_url_hq": "http://isure6.stream.qqmusic.qq.com/C6000024jrso28p8VA.m4a?vkey=4"
+        });
+        let got = tang_urls(&v, Level::Master);
+        assert_eq!(
+            got.iter().map(|g| (g.0, g.1)).collect::<Vec<_>>(),
+            [("全景声", Level::Atmos), ("SQ无损", Level::Sq)]
+        );
+        assert!(got.iter().all(|g| !g.2.contains("O801")), "伴奏不能用");
+        assert_eq!(tang_urls(&v, Level::Sq).len(), 1);
+        assert!(tang_urls(&v, Level::Hq).is_empty());
+        // 免费歌 / 不存在的 mid：字段为空串或 null
+        assert!(
+            tang_urls(
+                &json!({"song_play_url_sq": "", "song_play_url_pq": null}),
+                Level::Master
+            )
+            .is_empty()
+        );
     }
 
     #[test]

@@ -314,7 +314,7 @@ fn choose(items: &[Item], all_selected: bool) -> Result<Vec<usize>> {
     }
 }
 
-/// 下载并打印汇总；有失败时返回 false。Ctrl-C 时清理未完成的 `.part` 后以 130 退出。
+/// 下载并打印汇总；有失败时返回 false。Ctrl-C 时保留未完成的 `.part`（可续传）并以 130 退出。
 async fn download_and_report(items: &[Item], settings: &Settings) -> Result<bool> {
     let client = build_download_client()?;
     let api_client = build_api_client()?;
@@ -328,14 +328,16 @@ async fn download_and_report(items: &[Item], settings: &Settings) -> Result<bool
     let outcomes = tokio::select! {
         r = download => r?,
         _ = tokio::signal::ctrl_c() => {
-            // select 结束时下载 future 已被丢弃，文件句柄随之关闭
-            let mut cleaned = 0;
-            for p in plan_paths(items, &settings.output) {
-                if std::fs::remove_file(part_path(&p)).is_ok() {
-                    cleaned += 1;
-                }
+            // select 结束时下载 future 已被丢弃，文件句柄随之关闭；.part 保留用于续传
+            let kept = plan_paths(items, &settings.output)
+                .iter()
+                .filter(|p| part_path(p).exists())
+                .count();
+            if kept > 0 {
+                eprintln!("\n已取消。{kept} 个未完成的文件已保留（.part），重新运行同一命令会自动续传");
+            } else {
+                eprintln!("\n已取消");
             }
-            eprintln!("\n已取消，清理了 {cleaned} 个未完成的临时文件");
             std::process::exit(130);
         }
     };

@@ -14,6 +14,7 @@ use crate::qq::resolve::Level;
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub vkeys: VkeysConfig,
+    pub tang: TangConfig,
     pub xcvts: XcvtsConfig,
     pub defaults: Defaults,
 }
@@ -43,6 +44,20 @@ pub fn expand_home(p: &str) -> PathBuf {
 pub struct VkeysConfig {
     /// 例：`https://api.vkeys.cn/music/tencent/song/link`；留空则不使用 vkeys。
     pub url: String,
+}
+
+/// tang（Python 版 L2 接口，作为 vkeys 失效时的无损备用源）。
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TangConfig {
+    /// 例：`https://tang.api.s01s.cn/music_open_api.php`；留空则不使用。
+    pub url: String,
+}
+
+impl TangConfig {
+    pub fn enabled(&self) -> bool {
+        !self.url.trim().is_empty()
+    }
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]
@@ -130,6 +145,13 @@ mod tests {
     fn empty_and_partial() {
         let c = Config::parse("").unwrap();
         assert!(!c.vkeys.enabled());
+        assert!(!c.tang.enabled());
+        assert!(
+            Config::parse("[tang]\nurl = \"https://x\"")
+                .unwrap()
+                .tang
+                .enabled()
+        );
         assert!(!c.xcvts.enabled());
         let c = Config::parse("[xcvts]\nurl = \"https://x\"\napi_key = \"\"").unwrap();
         assert!(!c.xcvts.enabled());
