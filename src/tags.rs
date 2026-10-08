@@ -447,7 +447,7 @@ mod tests {
     }
 
     fn temp_file(name: &str, bytes: &[u8]) -> (std::path::PathBuf, std::path::PathBuf) {
-        let dir = std::env::temp_dir().join(format!("qqdl-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("uta-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         // 用 .part 扩展名，验证按内容识别格式
         let path = dir.join("t.flac.part");

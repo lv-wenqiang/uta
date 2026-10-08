@@ -45,7 +45,7 @@ echo "使用 C 编译器：$CC_x86_64_unknown_linux_musl" >&2
 
 cargo build --release --target "$TARGET" "$@"
 
-BIN="target/$TARGET/release/qqdl"
+BIN="target/$TARGET/release/uta"
 echo "产物：$BIN（$(du -h "$BIN" | cut -f1)）" >&2
 if command -v readelf >/dev/null 2>&1 && readelf -l "$BIN" | grep -q INTERP; then
   echo "错误：产物仍依赖动态链接器" >&2

@@ -1,4 +1,4 @@
-//! 配置文件：`~/.config/qqdl/config.toml` 或 `--config <path>`。
+//! 配置文件：`~/.config/uta/config.toml` 或 `--config <path>`。
 //!
 //! 第三方接口地址与 apiKey 只从这里读取，源码中不内置。
 
@@ -66,7 +66,7 @@ impl XcvtsConfig {
 }
 
 pub fn default_path() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("qqdl").join("config.toml"))
+    dirs::config_dir().map(|d| d.join("uta").join("config.toml"))
 }
 
 impl Config {
@@ -173,6 +173,6 @@ mod tests {
 
     #[test]
     fn missing_explicit_path_errors() {
-        assert!(Config::load(Some(Path::new("/nonexistent/qqdl.toml"))).is_err());
+        assert!(Config::load(Some(Path::new("/nonexistent/uta.toml"))).is_err());
     }
 }

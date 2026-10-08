@@ -1282,35 +1282,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "qqdl"
-version = "0.1.0"
-dependencies = [
- "aes",
- "anyhow",
- "base64 0.23.1",
- "cbc",
- "clap",
- "comfy-table",
- "dirs",
- "futures",
- "indicatif",
- "inquire",
- "lofty",
- "md-5",
- "rand 0.10.3",
- "reqwest",
- "rsa",
- "serde",
- "serde_json",
- "sha1",
- "thiserror",
- "tokio",
- "toml",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "quinn"
 version = "0.11.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2166,6 +2137,35 @@ dependencies = [
  "idna",
  "percent-encoding",
  "serde",
+]
+
+[[package]]
+name = "uta"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "anyhow",
+ "base64 0.23.1",
+ "cbc",
+ "clap",
+ "comfy-table",
+ "dirs",
+ "futures",
+ "indicatif",
+ "inquire",
+ "lofty",
+ "md-5",
+ "rand 0.10.3",
+ "reqwest",
+ "rsa",
+ "serde",
+ "serde_json",
+ "sha1",
+ "thiserror",
+ "tokio",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

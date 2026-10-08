@@ -1,6 +1,6 @@
-# music-rs
+# uta
 
-用 Rust 重写的 QQ 音乐搜索 / 下载命令行工具，编译为**单个静态可执行文件**，无需 Python、ffmpeg 或任何运行时。
+用 Rust 编写的音乐搜索 / 下载命令行工具（目前支持 QQ 音乐，后续计划接入其他音源），编译为**单个静态可执行文件**，无需 Python、ffmpeg 或任何运行时。
 
 逻辑移植自 [musicdl](https://github.com/CharlesPikachu/musicdl)（本机副本：`/home/mofeng/play/musicdl`）中的 `QQMusicClient`，只保留"快速无损"路径。
 
@@ -9,13 +9,13 @@
 ## 目标功能
 
 ```bash
-qqdl search "十一月的萧邦"            # 搜索 → 表格 → 方向键/空格多选 → 下载
-qqdl search "晴天" -n 20 --lossless   # 取 20 条，只保留无损
-qqdl get <songmid>...                 # 按 songmid 直接下载
-qqdl search "夜曲" --json             # 只输出搜索结果 JSON，不交互
-qqdl get <mid> -o ~/Music -J 2        # 指定输出目录（默认当前目录）与下载并发（默认 4）
-qqdl playlist <歌单链接或ID>           # 下载整张歌单到 <输出目录>/<歌单名>/（终端里默认全选，-y 跳过选择）
-qqdl search "晴天" -q sq              # 限制最高音质：master|atmos|hires|sq|hq|std（默认 master，单首常达 150–200MB）
+uta search "十一月的萧邦"            # 搜索 → 表格 → 方向键/空格多选 → 下载
+uta search "晴天" -n 20 --lossless   # 取 20 条，只保留无损
+uta get <songmid>...                 # 按 songmid 直接下载
+uta search "夜曲" --json             # 只输出搜索结果 JSON，不交互
+uta get <mid> -o ~/Music -J 2        # 指定输出目录（默认当前目录）与下载并发（默认 4）
+uta playlist <歌单链接或ID>           # 下载整张歌单到 <输出目录>/<歌单名>/（终端里默认全选，-y 跳过选择）
+uta search "晴天" -q sq              # 限制最高音质：master|atmos|hires|sq|hq|std（默认 master，单首常达 150–200MB）
 ```
 
 下载产物：`<输出目录>/<歌名> - <歌手>.flac` + 同名 `.lrc`，并写入标题/歌手/专辑/歌词/封面标签。
@@ -30,7 +30,7 @@ qqdl search "晴天" -q sq              # 限制最高音质：master|atmos|hire
 | TLS | rustls（不依赖 OpenSSL，可 musl 全静态） |
 | 标签 | lofty |
 | 交互 | inquire MultiSelect |
-| 配置 | 第三方接口地址与 key 放 `~/.config/qqdl/config.toml`，**不编译进二进制** |
+| 配置 | 第三方接口地址与 key 放 `~/.config/uta/config.toml`，**不编译进二进制** |
 
 完整协议见 [`docs/qq-protocol.md`](docs/qq-protocol.md)。
 
@@ -41,7 +41,7 @@ cargo build --release
 
 # 全静态 Linux 二进制（x86_64-unknown-linux-musl，约 6.3MB，不依赖任何动态库）
 ./scripts/build-musl.sh
-# 产物：target/x86_64-unknown-linux-musl/release/qqdl
+# 产物：target/x86_64-unknown-linux-musl/release/uta
 ```
 
 rustls 依赖的 `ring` 含 C 代码，musl 构建需要能产出 musl 目标的 C 编译器。脚本按顺序查找
@@ -50,8 +50,8 @@ rustls 依赖的 `ring` 含 C 代码，musl 构建需要能产出 musl 目标的
 ## 配置
 
 ```bash
-qqdl config init      # 生成 ~/.config/qqdl/config.toml（内容同 config.example.toml）
-qqdl config path      # 查看配置文件路径
+uta config init      # 生成 ~/.config/uta/config.toml（内容同 config.example.toml）
+uta config path      # 查看配置文件路径
 ```
 
 - `[vkeys]` / `[xcvts]`：第三方接口地址与 apiKey，程序不内置；不配置时只走官方接口（通常拿不到无损）。

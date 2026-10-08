@@ -1,6 +1,7 @@
-# music-rs — 给 Claude 的项目说明
+# uta — 给 Claude 的项目说明
 
-用 Rust 把 musicdl 的 QQ 音乐搜索/下载链路移植成单个静态可执行文件 `qqdl`。
+用 Rust 把 musicdl 的 QQ 音乐搜索/下载链路移植成单个静态可执行文件 `uta`。
+项目名面向多音源：目前只实现 QQ 音乐（`src/qq/`），之后可能接入其他源，新音源放在各自的模块里。
 用户界面语言：中文（命令行输出、文档、回复都用中文）。
 
 ## 必读
@@ -27,7 +28,7 @@
 - 所有对外请求设超时（连接 5s、总计 15s），**不允许出现无超时请求**（Python 版卡顿的教训）。
 - 接口请求统一走 `net::send`：传输层错误与 5xx/429 最多共 3 次尝试；业务层空结果不重试。qimei（失败有回落）与下载（自带重试）除外。
 - 解析各首歌之间完全并发（`buffer_unordered`，默认并发 8）。
-- 第三方接口地址与 apiKey 只从 `~/.config/qqdl/config.toml`（或 `--config`）读取；源码和测试里不得出现真实 key。仓库提供 `config.example.toml`，key 留空。
+- 第三方接口地址与 apiKey 只从 `~/.config/uta/config.toml`（或 `--config`）读取；源码和测试里不得出现真实 key。仓库提供 `config.example.toml`，key 留空。
 
 ## 与 Python 版的有意差异
 

@@ -28,12 +28,12 @@ const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 
 #[derive(Parser)]
 #[command(
-    name = "qqdl",
+    name = "uta",
     version,
-    about = "QQ 音乐搜索 / 下载（仅供学习研究，禁止商业用途）"
+    about = "音乐搜索 / 下载，目前支持 QQ 音乐（仅供学习研究，禁止商业用途）"
 )]
 struct Cli {
-    /// 配置文件路径（默认 ~/.config/qqdl/config.toml）
+    /// 配置文件路径（默认 ~/.config/uta/config.toml）
     #[arg(long, global = true, value_name = "PATH")]
     config: Option<PathBuf>,
     /// 输出调试日志（-vv 更详细）
@@ -154,8 +154,8 @@ fn build_download_client() -> Result<reqwest::Client> {
 fn init_logging(verbose: u8) {
     let default = match verbose {
         0 => "warn",
-        1 => "qqdl=debug",
-        _ => "qqdl=trace,reqwest=debug",
+        1 => "uta=debug",
+        _ => "uta=trace,reqwest=debug",
     };
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default));
     tracing_subscriber::fmt()
@@ -372,7 +372,7 @@ async fn cmd_search(
     }
     print_table(&items);
     if !interactive() {
-        eprintln!("非交互环境，无法多选。可用 --json 输出结果，或用 `qqdl get <mid>...` 下载。");
+        eprintln!("非交互环境，无法多选。可用 --json 输出结果，或用 `uta get <mid>...` 下载。");
         return Ok(true);
     }
     let picked = choose(&items, false)?;
@@ -588,7 +588,7 @@ mod tests {
     }
 
     fn get_args(args: &[&str]) -> CommonArgs {
-        let mut v = vec!["qqdl", "get", "m"];
+        let mut v = vec!["uta", "get", "m"];
         v.extend(args);
         match Cli::parse_from(v).command {
             Command::Get { common, .. } => common,
@@ -600,7 +600,7 @@ mod tests {
     fn cli_parses() {
         use clap::CommandFactory;
         Cli::command().debug_assert();
-        let cli = Cli::parse_from(["qqdl", "search", "夜曲", "-n", "20", "--lossless", "--json"]);
+        let cli = Cli::parse_from(["uta", "search", "夜曲", "-n", "20", "--lossless", "--json"]);
         let Command::Search {
             num, json, common, ..
         } = cli.command
@@ -613,18 +613,18 @@ mod tests {
             (None, None, None)
         );
 
-        let cli = Cli::parse_from(["qqdl", "get", "a", "b", "-o", "/tmp/x", "-J", "2"]);
+        let cli = Cli::parse_from(["uta", "get", "a", "b", "-o", "/tmp/x", "-J", "2"]);
         let Command::Get { mids, common } = cli.command else {
             panic!("应为 get");
         };
         assert_eq!(mids, ["a", "b"]);
         assert_eq!(common.output, Some(PathBuf::from("/tmp/x")));
         assert_eq!(common.download_jobs, Some(2));
-        assert!(Cli::try_parse_from(["qqdl", "get"]).is_err());
-        assert!(Cli::try_parse_from(["qqdl", "get", "m", "-q", "ultra"]).is_err());
+        assert!(Cli::try_parse_from(["uta", "get"]).is_err());
+        assert!(Cli::try_parse_from(["uta", "get", "m", "-q", "ultra"]).is_err());
 
         let cli = Cli::parse_from([
-            "qqdl",
+            "uta",
             "playlist",
             "https://y.qq.com/n/ryqq/playlist/1",
             "-n",
@@ -645,10 +645,10 @@ mod tests {
             (playlist.as_str(), num, yes, json),
             ("https://y.qq.com/n/ryqq/playlist/1", Some(5), true, false)
         );
-        assert!(Cli::try_parse_from(["qqdl", "playlist", "1", "-n", "0"]).is_err());
+        assert!(Cli::try_parse_from(["uta", "playlist", "1", "-n", "0"]).is_err());
 
         assert!(matches!(
-            Cli::parse_from(["qqdl", "config", "init", "--force"]).command,
+            Cli::parse_from(["uta", "config", "init", "--force"]).command,
             Command::Config {
                 action: ConfigAction::Init { force: true }
             }
