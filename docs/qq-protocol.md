@@ -208,6 +208,31 @@ Rust 版 1 次请求后按品质表从高到低挑首个能通过 probe 的。
 
 ---
 
+## 3.4 歌单（qq.py `parseplaylist`）
+
+`GET https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg`
+
+- params：`disstid={id}&type=1&json=1&utf8=1&onlysong=0&format=json`
+- header：`Referer: https://y.qq.com/n/ryqq/playlist/{id}`
+- 响应 `cdlist[0]`：`dissname`（歌单名）、`songnum`、`songlist[]`。Python 还兜底 `cdlist[0].list` / 顶层 `songlist`。
+- 实测（2026-10-08）：214 首的歌单一次返回全部，约 0.3s，**不分页**。
+- ⚠️ `songlist` 每项是**旧格式字段**，与搜索 `item_song` 不同：
+
+  ```json
+  {"songmid": "0039MnYb0qxYhV", "songname": "晴天", "interval": 269,
+   "singer": [{"id": 4558, "mid": "0025NhlN2yWrP4", "name": "周杰伦"}],
+   "albummid": "000MkMni19ClKG", "albumname": "叶惠美",
+   "sizeflac": 55397039, "size320": 10792943, ...}
+  ```
+- 不存在的 ID：`{"code": -1, "cdnum": 0, "cdlist": [], ...}`。
+- `dissname` 也可能带 `<em>` 标签（从搜索结果拿到的歌单名实测带），统一剥离。
+- 歌单 ID 来源：纯数字；链接的 `?id=` / `?disstid=`；路径最后一段（`/playlist/{id}`、`{id}.html`）。
+  Python 会先 HEAD 跟随跳转再取 ID（兼容 `c6.y.qq.com/base/fcgi-bin/u?__=…` 短链），并要求域名属于
+  `y.qq.com / i.y.qq.com / m.y.qq.com / c.y.qq.com / c6.y.qq.com / music.qq.com`。
+  Rust 版：能直接取到 ID 就不发请求；取不到且是 QQ 域名时 GET 跟随跳转后再取。**短链跳转未实测**（手头没有短链样本）。
+- 找歌单 ID 的办法：搜索 `search_type=3`，响应 `body.item_songlist[].dissid`。
+- Python 把歌单下载到以歌单名命名的子目录，Rust 版同样是 `<输出目录>/<歌单名>/`。
+
 ## 4. 链接验证 probe
 
 `misc.py` `AudioLinkTester.test`：

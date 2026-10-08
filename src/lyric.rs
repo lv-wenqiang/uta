@@ -8,26 +8,27 @@ const ENDPOINT: &str = "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fc
 
 /// 取歌词并清理；没有歌词时返回 `Ok(None)`。
 pub async fn fetch(client: &reqwest::Client, mid: &str) -> Result<Option<String>> {
-    let v: Value = client
-        .get(ENDPOINT)
-        .query(&[
-            ("songmid", mid),
-            ("g_tk", "5381"),
-            ("loginUin", "0"),
-            ("hostUin", "0"),
-            ("format", "json"),
-            ("inCharset", "utf8"),
-            ("outCharset", "utf-8"),
-            ("platform", "yqq"),
-        ])
-        .header("Referer", "https://y.qq.com/portal/player.html")
-        .send()
-        .await
-        .context("请求歌词失败")?
-        .error_for_status()?
-        .json()
-        .await
-        .context("歌词响应不是 JSON")?;
+    let v: Value = crate::net::send(
+        client
+            .get(ENDPOINT)
+            .query(&[
+                ("songmid", mid),
+                ("g_tk", "5381"),
+                ("loginUin", "0"),
+                ("hostUin", "0"),
+                ("format", "json"),
+                ("inCharset", "utf8"),
+                ("outCharset", "utf-8"),
+                ("platform", "yqq"),
+            ])
+            .header("Referer", "https://y.qq.com/portal/player.html"),
+    )
+    .await
+    .context("请求歌词失败")?
+    .error_for_status()?
+    .json()
+    .await
+    .context("歌词响应不是 JSON")?;
     match v.get("code").and_then(Value::as_i64) {
         Some(0) => {}
         // 实测：无歌词（含不存在的 mid）返回 1101

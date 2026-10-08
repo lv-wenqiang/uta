@@ -107,15 +107,16 @@ pub async fn call(
     let body = build_request(build_comm(qimei36, ct), module, method, param);
     // ensure_ascii=False + 紧凑分隔符：serde_json 默认即如此
     let bytes = serde_json::to_vec(&body)?;
-    let resp = client
-        .post(ENDPOINT)
-        .header("Referer", "https://y.qq.com/")
-        .header("Origin", "https://y.qq.com/")
-        .body(bytes)
-        .send()
-        .await
-        .with_context(|| format!("请求 {module}.{method} 失败"))?
-        .error_for_status()?;
+    let resp = crate::net::send(
+        client
+            .post(ENDPOINT)
+            .header("Referer", "https://y.qq.com/")
+            .header("Origin", "https://y.qq.com/")
+            .body(bytes),
+    )
+    .await
+    .with_context(|| format!("请求 {module}.{method} 失败"))?
+    .error_for_status()?;
     let mut v: Value = resp
         .json()
         .await

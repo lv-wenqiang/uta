@@ -14,6 +14,7 @@ qqdl search "晴天" -n 20 --lossless   # 取 20 条，只保留无损
 qqdl get <songmid>...                 # 按 songmid 直接下载
 qqdl search "夜曲" --json             # 只输出搜索结果 JSON，不交互
 qqdl get <mid> -o ~/Music -J 2        # 指定输出目录（默认当前目录）与下载并发（默认 4）
+qqdl playlist <歌单链接或ID>           # 下载整张歌单到 <输出目录>/<歌单名>/（终端里默认全选，-y 跳过选择）
 qqdl search "晴天" -q sq              # 限制最高音质：master|atmos|hires|sq|hq|std（默认 master，单首常达 150–200MB）
 ```
 
@@ -62,5 +63,6 @@ qqdl config path      # 查看配置文件路径
 
 - 其他平台（网易云、酷狗……）
 - VIP 加密格式 `.mflac/.mgg` 的 QMCv2 解密（原项目也未实现，仅存了 ekey）
-- 专辑 / 歌单整张下载（后续里程碑）
+- 专辑整张下载（后续里程碑）
+- 登录 Cookie / VIP 凭据
 - musicdl 中 L2~L4 那批慢且不稳定的第三方接口

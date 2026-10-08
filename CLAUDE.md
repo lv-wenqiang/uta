@@ -25,6 +25,7 @@
   - `config.rs`
   - `main.rs`
 - 所有对外请求设超时（连接 5s、总计 15s），**不允许出现无超时请求**（Python 版卡顿的教训）。
+- 接口请求统一走 `net::send`：传输层错误与 5xx/429 最多共 3 次尝试；业务层空结果不重试。qimei（失败有回落）与下载（自带重试）除外。
 - 解析各首歌之间完全并发（`buffer_unordered`，默认并发 8）。
 - 第三方接口地址与 apiKey 只从 `~/.config/qqdl/config.toml`（或 `--config`）读取；源码和测试里不得出现真实 key。仓库提供 `config.example.toml`，key 留空。
 
@@ -46,7 +47,7 @@
 3. **M3**：交互多选 + 并发下载 + 进度条 + `.lrc`。
 4. **M4**：lofty 写标签 + 内嵌封面/歌词。
 5. **M5**：musl 静态构建、`config.toml`、错误信息打磨。
-6. 之后可选：qimei、登录 Cookie、专辑整张下载（search_type=2 + 专辑曲目接口）、QMCv2 解密。
+6. 之后可选：专辑整张下载（search_type=2 + 专辑曲目接口）、QMCv2 解密。（qimei 已做；歌单下载已做；登录 Cookie 暂不做）
 
 每完成一个里程碑：`cargo fmt`、`cargo clippy -- -D warnings`、`cargo test` 全过，并用真实关键词（如"十一月的萧邦"）实际跑一次再报告结果。
 

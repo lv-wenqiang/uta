@@ -181,7 +181,7 @@ fn size_from_headers(headers: &HeaderMap) -> Option<u64> {
 /// 验证直链；无效（非 2xx 或推断不出音频格式）返回 None。
 pub async fn probe(client: &reqwest::Client, url: &str) -> Option<ProbeResult> {
     // 1) HEAD
-    match client.head(url).send().await {
+    match crate::net::send(client.head(url)).await {
         Ok(resp) if resp.status().is_success() => {
             let final_url = resp.url().to_string();
             let size = size_from_headers(resp.headers()).unwrap_or(0);
@@ -201,7 +201,7 @@ pub async fn probe(client: &reqwest::Client, url: &str) -> Option<ProbeResult> {
         Err(e) => debug!(url, "HEAD 出错，改用 GET: {e}"),
     }
     // 2) GET 前 8KB
-    let resp = match client.get(url).send().await {
+    let resp = match crate::net::send(client.get(url)).await {
         Ok(r) if r.status().is_success() => r,
         Ok(r) => {
             debug!(url, status = %r.status(), "GET 非 2xx");

@@ -1,6 +1,7 @@
 mod config;
 mod download;
 mod lyric;
+mod net;
 mod probe;
 mod qq;
 mod tags;
@@ -82,6 +83,22 @@ enum Command {
         /// 只输出 JSON，不交互、不下载
         #[arg(long)]
         json: bool,
+        #[command(flatten)]
+        common: CommonArgs,
+    },
+    /// 下载 QQ 音乐歌单（歌单链接或数字 ID）
+    Playlist {
+        /// 歌单链接或 ID，如 https://y.qq.com/n/ryqq/playlist/7039749142
+        playlist: String,
+        /// 只取前 N 首
+        #[arg(short = 'n', long, value_parser = clap::value_parser!(u32).range(1..))]
+        num: Option<u32>,
+        /// 只输出 JSON，不交互、不下载
+        #[arg(long)]
+        json: bool,
+        /// 不弹出选择，直接下载全部
+        #[arg(short = 'y', long)]
+        yes: bool,
         #[command(flatten)]
         common: CommonArgs,
     },
@@ -256,16 +273,19 @@ fn select_label(i: usize, it: &Item) -> String {
 }
 
 /// 交互多选；返回选中的下标。用户取消时返回空。
-fn choose(items: &[Item]) -> Result<Vec<usize>> {
+fn choose(items: &[Item], all_selected: bool) -> Result<Vec<usize>> {
     let labels: Vec<String> = items
         .iter()
         .enumerate()
         .map(|(i, it)| select_label(i, it))
         .collect();
-    let picked = MultiSelect::new("选择要下载的歌曲：", labels)
+    let mut prompt = MultiSelect::new("选择要下载的歌曲：", labels)
         .with_page_size(15)
-        .with_help_message("↑↓ 移动，空格 选择，→ 全选，← 全不选，输入可过滤，回车 确认，Esc 取消")
-        .raw_prompt();
+        .with_help_message("↑↓ 移动，空格 选择，→ 全选，← 全不选，输入可过滤，回车 确认，Esc 取消");
+    if all_selected {
+        prompt = prompt.with_all_selected_by_default();
+    }
+    let picked = prompt.raw_prompt();
     match picked {
         Ok(opts) => Ok(opts.into_iter().map(|o| o.index).collect()),
         Err(InquireError::OperationCanceled | InquireError::OperationInterrupted) => Ok(vec![]),
@@ -351,17 +371,70 @@ async fn cmd_search(
         return Ok(true);
     }
     print_table(&items);
-    if !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
+    if !interactive() {
         eprintln!("非交互环境，无法多选。可用 --json 输出结果，或用 `qqdl get <mid>...` 下载。");
         return Ok(true);
     }
-    let picked = choose(&items)?;
+    let picked = choose(&items, false)?;
     if picked.is_empty() {
         eprintln!("未选择任何歌曲");
         return Ok(true);
     }
     let selected: Vec<Item> = picked.into_iter().map(|i| items[i].clone()).collect();
     download_and_report(&selected, settings).await
+}
+
+fn interactive() -> bool {
+    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+}
+
+async fn cmd_playlist(
+    session: &Session,
+    input: &str,
+    num: Option<u32>,
+    json: bool,
+    yes: bool,
+    settings: &Settings,
+) -> Result<bool> {
+    let id = qq::playlist::resolve_id(session, input).await?;
+    let playlist = qq::playlist::fetch(session, &id).await?;
+    let total = playlist.songs.len();
+    eprintln!("歌单《{}》（{id}）共 {total} 首", playlist.name);
+    if total == 0 {
+        anyhow::bail!("歌单为空");
+    }
+    let mut songs = playlist.songs;
+    if let Some(n) = num {
+        songs.truncate(n as usize);
+    }
+    let items = resolve_all(session, songs, settings.opts, settings.jobs).await;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&items)?);
+        return Ok(true);
+    }
+    if items.is_empty() {
+        eprintln!("没有可用的结果");
+        return Ok(false);
+    }
+    print_table(&items);
+    let selected: Vec<Item> = if yes || !interactive() {
+        items
+    } else {
+        let picked = choose(&items, true)?;
+        if picked.is_empty() {
+            eprintln!("未选择任何歌曲");
+            return Ok(true);
+        }
+        picked.into_iter().map(|i| items[i].clone()).collect()
+    };
+    // 与 Python 版一致：歌单下载到以歌单名命名的子目录
+    let settings = Settings {
+        output: settings
+            .output
+            .join(download::sanitize_filename(&playlist.name)),
+        ..*settings
+    };
+    download_and_report(&selected, &settings).await
 }
 
 async fn cmd_get(session: &Session, mids: &[String], settings: &Settings) -> Result<bool> {
@@ -471,6 +544,16 @@ async fn run(cli: Cli) -> Result<bool> {
         Command::Get { mids, common } => {
             cmd_get(&session, mids, &common.settings(&defaults)?).await
         }
+        Command::Playlist {
+            playlist,
+            num,
+            json,
+            yes,
+            common,
+        } => {
+            let settings = common.settings(&defaults)?;
+            cmd_playlist(&session, playlist, *num, *json, *yes, &settings).await
+        }
         Command::Config { .. } => unreachable!("已在前面处理"),
     }
 }
@@ -539,6 +622,30 @@ mod tests {
         assert_eq!(common.download_jobs, Some(2));
         assert!(Cli::try_parse_from(["qqdl", "get"]).is_err());
         assert!(Cli::try_parse_from(["qqdl", "get", "m", "-q", "ultra"]).is_err());
+
+        let cli = Cli::parse_from([
+            "qqdl",
+            "playlist",
+            "https://y.qq.com/n/ryqq/playlist/1",
+            "-n",
+            "5",
+            "-y",
+        ]);
+        let Command::Playlist {
+            playlist,
+            num,
+            yes,
+            json,
+            ..
+        } = cli.command
+        else {
+            panic!("应为 playlist");
+        };
+        assert_eq!(
+            (playlist.as_str(), num, yes, json),
+            ("https://y.qq.com/n/ryqq/playlist/1", Some(5), true, false)
+        );
+        assert!(Cli::try_parse_from(["qqdl", "playlist", "1", "-n", "0"]).is_err());
 
         assert!(matches!(
             Cli::parse_from(["qqdl", "config", "init", "--force"]).command,

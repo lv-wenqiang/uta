@@ -137,7 +137,7 @@ pub fn below_320k(size: u64, duration_s: u64) -> bool {
 }
 
 async fn get_json(session: &Session, url: &str, query: &[(&str, &str)]) -> Option<Value> {
-    let resp = match session.client.get(url).query(query).send().await {
+    let resp = match crate::net::send(session.client.get(url).query(query)).await {
         Ok(r) => r,
         Err(e) => {
             debug!(url, "请求失败: {e}");

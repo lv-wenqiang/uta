@@ -81,9 +81,7 @@ impl CoverCache {
 }
 
 async fn fetch_cover(client: &reqwest::Client, url: &str) -> Result<Cover> {
-    let data = client
-        .get(url)
-        .send()
+    let data = crate::net::send(client.get(url))
         .await?
         .error_for_status()?
         .bytes()

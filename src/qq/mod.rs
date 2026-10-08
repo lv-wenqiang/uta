@@ -1,6 +1,7 @@
 //! QQ 音乐协议实现。
 
 pub mod api;
+pub mod playlist;
 #[cfg(feature = "qimei")]
 pub mod qimei;
 pub mod resolve;
