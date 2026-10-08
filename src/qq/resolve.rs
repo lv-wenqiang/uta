@@ -9,35 +9,84 @@ use super::api::random_guid;
 use super::search::Song;
 use crate::probe::{ProbeResult, probe};
 
+/// 品质档位（`--max-quality`），按从低到高声明以便比较。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    /// 标准：≤192k 的 ogg/mp3/m4a
+    Std,
+    /// HQ：320k 级别（OGG 320/640、MP3 320）
+    Hq,
+    /// SQ 无损（16bit FLAC）
+    Sq,
+    /// Hi-Res（24bit FLAC）
+    Hires,
+    /// 全景声 / 杜比全景声
+    Atmos,
+    /// 臻品母带
+    Master,
+}
+
+impl std::fmt::Display for Level {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Level::Std => "std",
+            Level::Hq => "hq",
+            Level::Sq => "sq",
+            Level::Hires => "hires",
+            Level::Atmos => "atmos",
+            Level::Master => "master",
+        })
+    }
+}
+
 /// vkeys 品质档（从高到低）。
-const VKEYS_QUALITIES: &[(u32, &str)] = &[
-    (14, "臻品母带2.0"),
-    (13, "臻品全景声"),
-    (12, "杜比全景声"),
-    (11, "Hi-Res"),
-    (10, "SQ无损"),
-    (9, "HQ增强"),
+const VKEYS_QUALITIES: &[(u32, &str, Level)] = &[
+    (14, "臻品母带2.0", Level::Master),
+    (13, "臻品全景声", Level::Atmos),
+    (12, "杜比全景声", Level::Atmos),
+    (11, "Hi-Res", Level::Hires),
+    (10, "SQ无损", Level::Sq),
+    (9, "HQ增强", Level::Hq),
+    // 有意差异：Python 只用 14→9。实测 9 档的 O800 链接常 404，8 档 M800 稳定可用，
+    // 否则 --max-quality hq 时付费歌几乎拿不到链接
+    (8, "MP3 320k", Level::Hq),
 ];
 
 /// xcvts 品质档（从高到低）。
-const XCVTS_QUALITIES: &[&str] = &["臻品母带", "臻品全景声", "臻品2.0", "SQ无损"];
-
-/// 官方品质表（从高到低）：(前缀, 扩展名, 说明)。
-pub const OFFICIAL_QUALITIES: &[(&str, &str, &str)] = &[
-    ("AI00", ".flac", "臻品母带"),
-    ("Q000", ".flac", "全景声2.0"),
-    ("Q001", ".flac", "全景声5.1"),
-    ("F000", ".flac", "无损"),
-    ("O801", ".ogg", "OGG 640k"),
-    ("O800", ".ogg", "OGG 320k"),
-    ("O600", ".ogg", "OGG 192k"),
-    ("O400", ".ogg", "OGG 96k"),
-    ("M800", ".mp3", "MP3 320k"),
-    ("M500", ".mp3", "MP3 128k"),
-    ("C600", ".m4a", "AAC 192k"),
-    ("C400", ".m4a", "AAC 96k"),
-    ("C200", ".m4a", "AAC 48k"),
+const XCVTS_QUALITIES: &[(&str, Level)] = &[
+    ("臻品母带", Level::Master),
+    ("臻品全景声", Level::Atmos),
+    ("臻品2.0", Level::Hires),
+    ("SQ无损", Level::Sq),
 ];
+
+/// 官方品质表（按档位从高到低）：(前缀, 扩展名, 说明, 档位)。
+pub const OFFICIAL_QUALITIES: &[(&str, &str, &str, Level)] = &[
+    ("AI00", ".flac", "臻品母带", Level::Master),
+    ("Q000", ".flac", "全景声2.0", Level::Atmos),
+    ("Q001", ".flac", "全景声5.1", Level::Atmos),
+    ("F000", ".flac", "无损", Level::Sq),
+    ("O801", ".ogg", "OGG 640k", Level::Hq),
+    ("O800", ".ogg", "OGG 320k", Level::Hq),
+    // 有意差异：Python 版 M800 排在 O600/O400 之后，会在两者都可用时选到 192k
+    ("M800", ".mp3", "MP3 320k", Level::Hq),
+    ("O600", ".ogg", "OGG 192k", Level::Std),
+    ("O400", ".ogg", "OGG 96k", Level::Std),
+    ("M500", ".mp3", "MP3 128k", Level::Std),
+    ("C600", ".m4a", "AAC 192k", Level::Std),
+    ("C400", ".m4a", "AAC 96k", Level::Std),
+    ("C200", ".m4a", "AAC 48k", Level::Std),
+];
+
+/// 解析选项。
+#[derive(Debug, Clone, Copy)]
+pub struct ResolveOptions {
+    /// L1 拿不到无损就放弃
+    pub lossless_only: bool,
+    /// 不取高于此档位的音质
+    pub max_level: Level,
+}
 
 const STREAM_DOMAIN: &str = "https://isure.stream.qqmusic.qq.com/";
 /// L1 拿到这些格式时视为足够，不再走官方接口（与 Python 版一致）。
@@ -66,6 +115,7 @@ pub struct Resolved {
     pub source: Source,
     /// 品质说明，如 "SQ无损"
     pub quality: String,
+    pub level: Level,
     #[serde(flatten)]
     pub probe: ProbeResult,
 }
@@ -113,9 +163,9 @@ async fn accept(
     Some(p)
 }
 
-async fn via_vkeys(session: &Session, song: &Song) -> Option<Resolved> {
+async fn via_vkeys(session: &Session, song: &Song, max_level: Level) -> Option<Resolved> {
     let base = session.config.vkeys.url.trim();
-    for &(q, label) in VKEYS_QUALITIES {
+    for &(q, label, level) in VKEYS_QUALITIES.iter().filter(|q| q.2 <= max_level) {
         let qs = q.to_string();
         let Some(v) = get_json(session, base, &[("mid", &song.mid), ("quality", &qs)]).await else {
             continue;
@@ -129,6 +179,7 @@ async fn via_vkeys(session: &Session, song: &Song) -> Option<Resolved> {
             return Some(Resolved {
                 source: Source::Vkeys,
                 quality: label.to_string(),
+                level,
                 probe: p,
             });
         }
@@ -137,9 +188,9 @@ async fn via_vkeys(session: &Session, song: &Song) -> Option<Resolved> {
     None
 }
 
-async fn via_xcvts(session: &Session, song: &Song) -> Option<Resolved> {
+async fn via_xcvts(session: &Session, song: &Song, max_level: Level) -> Option<Resolved> {
     let cfg = &session.config.xcvts;
-    for &q in XCVTS_QUALITIES {
+    for &(q, level) in XCVTS_QUALITIES.iter().filter(|q| q.1 <= max_level) {
         let query = [
             ("apiKey", cfg.api_key.trim()),
             ("mid", &song.mid),
@@ -156,6 +207,7 @@ async fn via_xcvts(session: &Session, song: &Song) -> Option<Resolved> {
             return Some(Resolved {
                 source: Source::Xcvts,
                 quality: q.to_string(),
+                level,
                 probe: p,
             });
         }
@@ -164,14 +216,14 @@ async fn via_xcvts(session: &Session, song: &Song) -> Option<Resolved> {
 }
 
 /// L1：vkeys → xcvts。
-async fn via_l1(session: &Session, song: &Song) -> Option<Resolved> {
+async fn via_l1(session: &Session, song: &Song, max_level: Level) -> Option<Resolved> {
     if session.config.vkeys.enabled()
-        && let Some(r) = via_vkeys(session, song).await
+        && let Some(r) = via_vkeys(session, song, max_level).await
     {
         return Some(r);
     }
     if session.config.xcvts.enabled() {
-        return via_xcvts(session, song).await;
+        return via_xcvts(session, song, max_level).await;
     }
     None
 }
@@ -182,7 +234,7 @@ pub fn official_param(mid: &str, guid: &str) -> Value {
     json!({
         "filename": OFFICIAL_QUALITIES
             .iter()
-            .map(|(p, e, _)| format!("{p}{mid}{mid}{e}"))
+            .map(|(p, e, ..)| format!("{p}{mid}{mid}{e}"))
             .collect::<Vec<_>>(),
         "guid": guid,
         "songmid": vec![mid; n],
@@ -190,13 +242,13 @@ pub fn official_param(mid: &str, guid: &str) -> Value {
     })
 }
 
-/// 从 GetVkey 响应中取出可用的 (品质说明, 完整 URL)，按品质从高到低。
-pub fn official_urls(node: &Value) -> Vec<(&'static str, String)> {
+/// 从 GetVkey 响应中取出可用的 (品质说明, 档位, 完整 URL)，按品质从高到低。
+pub fn official_urls(node: &Value) -> Vec<(&'static str, Level, String)> {
     let Some(infos) = node.pointer("/data/midurlinfo").and_then(Value::as_array) else {
         return Vec::new();
     };
     let mut out = Vec::new();
-    for &(prefix, ext, label) in OFFICIAL_QUALITIES {
+    for &(prefix, ext, label, level) in OFFICIAL_QUALITIES {
         let hit = infos.iter().find(|m| {
             m.get("filename")
                 .and_then(Value::as_str)
@@ -210,13 +262,13 @@ pub fn official_urls(node: &Value) -> Vec<(&'static str, String)> {
                 .find(|s| !s.is_empty())
         });
         if let Some(purl) = purl {
-            out.push((label, format!("{STREAM_DOMAIN}{purl}")));
+            out.push((label, level, format!("{STREAM_DOMAIN}{purl}")));
         }
     }
     out
 }
 
-async fn via_official(session: &Session, song: &Song) -> Option<Resolved> {
+async fn via_official(session: &Session, song: &Song, max_level: Level) -> Option<Resolved> {
     let qimei36 = session.qimei36().await;
     let node = match session
         .call(
@@ -234,11 +286,15 @@ async fn via_official(session: &Session, song: &Song) -> Option<Resolved> {
             return None;
         }
     };
-    for (label, url) in official_urls(&node) {
+    for (label, level, url) in official_urls(&node)
+        .into_iter()
+        .filter(|u| u.1 <= max_level)
+    {
         if let Some(p) = accept(session, song, &url, false).await {
             return Some(Resolved {
                 source: Source::Official,
                 quality: label.to_string(),
+                level,
                 probe: p,
             });
         }
@@ -248,9 +304,9 @@ async fn via_official(session: &Session, song: &Song) -> Option<Resolved> {
 }
 
 /// 解析一首歌的下载直链。`lossless_only` 时 L1 拿不到无损就直接放弃。
-pub async fn resolve(session: &Session, song: &Song, lossless_only: bool) -> Option<Resolved> {
-    let l1 = via_l1(session, song).await;
-    if lossless_only {
+pub async fn resolve(session: &Session, song: &Song, opts: ResolveOptions) -> Option<Resolved> {
+    let l1 = via_l1(session, song, opts.max_level).await;
+    if opts.lossless_only {
         return l1.filter(|r| r.probe.is_lossless());
     }
     if let Some(r) = &l1
@@ -258,7 +314,7 @@ pub async fn resolve(session: &Session, song: &Song, lossless_only: bool) -> Opt
     {
         return l1;
     }
-    let official = via_official(session, song).await;
+    let official = via_official(session, song, opts.max_level).await;
     match (l1, official) {
         // 与 Python 一致：两边都有时取文件更大的
         (Some(a), Some(b)) => Some(if a.probe.size > b.probe.size { a } else { b }),
@@ -279,6 +335,24 @@ mod tests {
         assert!(!below_320k(9_075_745, 226));
         // 时长未知时不过滤
         assert!(!below_320k(1, 0));
+    }
+
+    #[test]
+    fn level_order_and_tables() {
+        assert!(Level::Master > Level::Atmos && Level::Atmos > Level::Hires);
+        assert!(Level::Hires > Level::Sq && Level::Sq > Level::Hq && Level::Hq > Level::Std);
+        // 各表必须按档位从高到低排列，否则"首个可用即停"会选错
+        let sorted = |v: Vec<Level>| v.windows(2).all(|w| w[0] >= w[1]);
+        assert!(sorted(VKEYS_QUALITIES.iter().map(|q| q.2).collect()));
+        assert!(sorted(XCVTS_QUALITIES.iter().map(|q| q.1).collect()));
+        assert!(sorted(OFFICIAL_QUALITIES.iter().map(|q| q.3).collect()));
+        // --max-quality sq 时 vkeys 只试 10、9、8 档
+        let sq: Vec<u32> = VKEYS_QUALITIES
+            .iter()
+            .filter(|q| q.2 <= Level::Sq)
+            .map(|q| q.0)
+            .collect();
+        assert_eq!(sq, [10, 9, 8]);
     }
 
     #[test]
@@ -307,8 +381,16 @@ mod tests {
         assert_eq!(
             urls,
             vec![
-                ("MP3 128k", format!("{STREAM_DOMAIN}M500xx.mp3?vkey=2")),
-                ("AAC 96k", format!("{STREAM_DOMAIN}C400xx.m4a?vkey=1")),
+                (
+                    "MP3 128k",
+                    Level::Std,
+                    format!("{STREAM_DOMAIN}M500xx.mp3?vkey=2")
+                ),
+                (
+                    "AAC 96k",
+                    Level::Std,
+                    format!("{STREAM_DOMAIN}C400xx.m4a?vkey=1")
+                ),
             ]
         );
         assert!(official_urls(&json!({})).is_empty());
@@ -342,7 +424,11 @@ mod net_tests {
             size_320mp3: 0,
             size_hires: 0,
         };
-        let r = resolve(&session, &song, false).await.expect("应能解析");
+        let opts = ResolveOptions {
+            lossless_only: false,
+            max_level: Level::Master,
+        };
+        let r = resolve(&session, &song, opts).await.expect("应能解析");
         assert_eq!(r.source, Source::Official);
         assert!(r.probe.size > 0);
     }

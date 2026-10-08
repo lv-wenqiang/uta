@@ -146,6 +146,20 @@ module/method：`music.search.SearchCgiService` / `DoSearchForQQMusicMobile`
   | 9 | `O800….ogg`，344kbps，HEAD **404** |
 
   因此按 Python 的"首个有效档即停"，默认几乎总是拿到 14 档臻品母带。同一首歌的 14/13 档偶有时有时无。
+- 更低档位（Python 未使用，2026-10-08 实测夜曲 / 一路向北）：
+
+  | q | 结果 |
+  |---|---|
+  | 8 | `M800….mp3`，320kbps，HEAD 200（9,075,745 字节 = 搜索结果 `size_320mp3`），**稳定可用** |
+  | 7 / 6 | 两首中各有一个返回 `code 110000`；有 url 时为 `O600….ogg` / `M500….mp3` |
+  | 5 | `O400….ogg` ~90kbps |
+  | 4 | `C600….m4a` 192kbps |
+
+  9 档的 `O800….ogg` 两首都 404，所以 Rust 版在 9 档后追加 8 档（HQ 档位），否则 `--max-quality hq` 时付费歌几乎拿不到链接。
+  7 档及以下低于 320kbps，会被低质过滤丢弃，不使用。
+- Rust 版 `--max-quality <master|atmos|hires|sq|hq|std>` 档位映射：
+  14→master，13/12→atmos，11→hires，10→sq，9/8→hq；xcvts 臻品母带→master、臻品全景声→atmos、臻品2.0→hires、SQ无损→sq；
+  官方 AI00→master，Q000/Q001→atmos，F000→sq，O801/O800/M800→hq，其余→std。
 
 ### 3.2 xcvts（L1，需 apiKey）
 
@@ -177,6 +191,8 @@ module/method：`music.search.SearchCgiService` / `DoSearchForQQMusicMobile`
 | O801 / O800 / O600 / O400 | .ogg | 640/320/192/96k |
 | M800 / M500 | .mp3 | 320k / 128k |
 | C600 / C400 / C200 | .m4a | 192/96/48k |
+
+Rust 版把 M800 挪到 O800 之后（Python 原顺序中 M800 排在 O600/O400 之后，两者都可用时会选到更低码率）。
 
 响应：`["music.vkey.GetVkey.UrlGetVkey"].data.midurlinfo[0].purl`（或 `wifiurl`），为空表示无权限（此时 `result = 22`）。
 
@@ -227,3 +243,11 @@ Rust 版 1 次请求后按品质表从高到低挑首个能通过 probe 的。
 - 文件名需清理非法字符（Python 用 `pathvalidate`）。
 - 写 `.lrc` 同名文件。
 - 标签（`songinfoutils.py`）：标题、歌手、专辑、内嵌歌词（FLAC 用 `LYRICS` Vorbis comment；MP3 用 USLT）、下载封面并内嵌；已有标签默认不覆盖。
+- 实测 QQ 下发的文件**自带** `TITLE`/`ARTIST`/`ALBUM`（母带还有 `QMQUALITY=Premium-Master`），没有封面和歌词；
+  `ARTIST` 只有第一位歌手（如珊瑚海只有"周杰伦"），按不覆盖规则保持原样。
+- Rust 版（lofty 0.25）注意：**不能用通用 `Tag` / `TaggedFile` 写回**——实测会删除 `QMQUALITY` 等非标准字段，
+  并把 vendor 字符串改写成 `ENCODER` 字段；`SplitTag`/`MergeTag` 也会丢掉封面和多值歌手。
+  必须直接操作具体类型（`FlacFile` + `VorbisComments`、`VorbisFile`、`MpegFile` + `Id3v2Tag`、`Mp4File` + `Ilst`）。
+  FLAC 的封面存在 `FlacFile` 本身（PICTURE 块），判断"已有封面"要看文件而不是 Vorbis 注释。
+- 封面 `T002R800x800M000{album_mid}.jpg` 实测 800×800 JPEG，约 90KB；同专辑只下载一次。
+- Rust 版在 `.part` 上写完标签、重新解析校验通过后才改名；写标签失败但音频仍可解析时保留无标签文件并告警。

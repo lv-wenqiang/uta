@@ -3,6 +3,7 @@ mod download;
 mod lyric;
 mod probe;
 mod qq;
+mod tags;
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -19,7 +20,7 @@ use tracing_subscriber::EnvFilter;
 use config::Config;
 use download::{Item, Outcome, download_all};
 use qq::Session;
-use qq::resolve::resolve;
+use qq::resolve::{Level, ResolveOptions, resolve};
 use qq::search::{Song, search, song_detail};
 
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36";
@@ -46,6 +47,9 @@ struct CommonArgs {
     /// 只保留无损结果（第三方接口拿不到无损即丢弃）
     #[arg(long)]
     lossless: bool,
+    /// 最高音质档位（默认不限，即臻品母带，单首常达 150–200MB）
+    #[arg(short = 'q', long, value_enum, default_value_t = Level::Master)]
+    max_quality: Level,
     /// 输出目录
     #[arg(short = 'o', long, value_name = "DIR", default_value = ".")]
     output: PathBuf,
@@ -154,18 +158,33 @@ fn print_table(items: &[Item]) {
     println!("{table}");
 }
 
+impl CommonArgs {
+    fn resolve_options(&self) -> Result<ResolveOptions> {
+        if self.lossless && self.max_quality < Level::Sq {
+            anyhow::bail!(
+                "--lossless 与 --max-quality {} 冲突：无损至少需要 sq",
+                self.max_quality
+            );
+        }
+        Ok(ResolveOptions {
+            lossless_only: self.lossless,
+            max_level: self.max_quality,
+        })
+    }
+}
+
 /// 并发解析，保持输入顺序；返回解析成功的条目。
 async fn resolve_all(
     session: &Session,
     songs: Vec<Song>,
-    lossless: bool,
+    opts: ResolveOptions,
     jobs: usize,
 ) -> Vec<Item> {
     let found = songs.len();
     eprintln!("正在解析 {found} 首的直链（并发 {jobs}）…");
     let mut resolved: Vec<(usize, Item)> = stream::iter(songs.into_iter().enumerate())
         .map(|(i, song)| async move {
-            resolve(session, &song, lossless)
+            resolve(session, &song, opts)
                 .await
                 .map(|r| (i, Item::new(song, r)))
         })
@@ -176,7 +195,7 @@ async fn resolve_all(
     resolved.sort_by_key(|(i, _)| *i);
     let dropped = found - resolved.len();
     if dropped > 0 {
-        let why = if lossless {
+        let why = if opts.lossless_only {
             "拿不到无损"
         } else {
             "无可用直链"
@@ -258,12 +277,13 @@ async fn cmd_search(
     json: bool,
     common: &CommonArgs,
 ) -> Result<bool> {
+    let opts = common.resolve_options()?;
     let songs = search(session, keyword, num).await?;
     if songs.is_empty() {
         anyhow::bail!("没有搜索到“{keyword}”相关的歌曲");
     }
     eprintln!("搜索到 {} 首", songs.len());
-    let items = resolve_all(session, songs, common.lossless, common.jobs as usize).await;
+    let items = resolve_all(session, songs, opts, common.jobs as usize).await;
 
     if json {
         println!("{}", serde_json::to_string_pretty(&items)?);
@@ -295,6 +315,7 @@ async fn cmd_search(
 }
 
 async fn cmd_get(session: &Session, mids: &[String], common: &CommonArgs) -> Result<bool> {
+    let opts = common.resolve_options()?;
     let mut seen = std::collections::HashSet::new();
     let mids: Vec<&String> = mids.iter().filter(|m| seen.insert(m.as_str())).collect();
     let details: Vec<(usize, Result<Song>)> = stream::iter(mids.iter().enumerate())
@@ -319,7 +340,7 @@ async fn cmd_get(session: &Session, mids: &[String], common: &CommonArgs) -> Res
         anyhow::bail!("没有可下载的歌曲");
     }
     let wanted = songs.len();
-    let items = resolve_all(session, songs, common.lossless, common.jobs as usize).await;
+    let items = resolve_all(session, songs, opts, common.jobs as usize).await;
     if items.len() < wanted {
         all_ok = false;
     }
@@ -401,5 +422,27 @@ mod tests {
         assert_eq!(common.output, PathBuf::from("/tmp/x"));
         assert_eq!(common.download_jobs, 2);
         assert!(Cli::try_parse_from(["qqdl", "get"]).is_err());
+    }
+
+    #[test]
+    fn max_quality_option() {
+        let common = |args: &[&str]| {
+            let mut v = vec!["qqdl", "get", "m"];
+            v.extend(args);
+            match Cli::parse_from(v).command {
+                Command::Get { common, .. } => common,
+                _ => unreachable!(),
+            }
+        };
+        assert_eq!(common(&[]).max_quality, Level::Master);
+        let c = common(&["--max-quality", "sq", "--lossless"]);
+        let o = c.resolve_options().unwrap();
+        assert_eq!((o.max_level, o.lossless_only), (Level::Sq, true));
+        assert_eq!(common(&["-q", "hires"]).max_quality, Level::Hires);
+        let err = common(&["-q", "hq", "--lossless"])
+            .resolve_options()
+            .unwrap_err();
+        assert!(err.to_string().contains("--max-quality hq"));
+        assert!(Cli::try_parse_from(["qqdl", "get", "m", "-q", "ultra"]).is_err());
     }
 }

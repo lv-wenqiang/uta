@@ -14,6 +14,7 @@ use tracing::{debug, warn};
 use crate::lyric;
 use crate::qq::resolve::Resolved;
 use crate::qq::search::Song;
+use crate::tags::{self, CoverCache, TagData, Written};
 
 /// 一首已解析出直链的歌。
 #[derive(Debug, Clone, Serialize)]
@@ -38,7 +39,7 @@ impl Item {
 
 #[derive(Debug)]
 pub enum Outcome {
-    Downloaded { lrc: bool },
+    Downloaded { lrc: bool, tags: Written },
     Skipped,
     Failed(anyhow::Error),
 }
@@ -124,11 +125,11 @@ fn short_name(song: &Song) -> String {
     out
 }
 
-/// 下载到 `.part`，校验长度后改名。
+/// 下载到 `part`，校验长度。
 async fn fetch_to(
     client: &reqwest::Client,
     url: &str,
-    dest: &Path,
+    part: &Path,
     pb: &ProgressBar,
 ) -> Result<u64> {
     let resp = client
@@ -143,8 +144,7 @@ async fn fetch_to(
     pb.set_length(expected.unwrap_or(0));
     pb.set_position(0);
 
-    let part = part_path(dest);
-    let file = tokio::fs::File::create(&part)
+    let file = tokio::fs::File::create(part)
         .await
         .with_context(|| format!("无法创建 {}", part.display()))?;
     let mut w = BufWriter::with_capacity(256 * 1024, file);
@@ -166,32 +166,49 @@ async fn fetch_to(
     {
         bail!("下载不完整：{written}/{n} 字节");
     }
-    tokio::fs::rename(&part, dest)
-        .await
-        .with_context(|| format!("无法重命名为 {}", dest.display()))?;
     Ok(written)
 }
 
-/// 写 `.lrc`（已存在则不覆盖，与 Python 版一致）。返回是否写入。
-async fn save_lyric(client: &reqwest::Client, mid: &str, audio: &Path) -> bool {
-    let lrc = audio.with_extension("lrc");
-    if tokio::fs::try_exists(&lrc).await.unwrap_or(false) {
-        return false;
-    }
-    match lyric::fetch(client, mid).await {
-        Ok(Some(text)) => match tokio::fs::write(&lrc, text + "\n").await {
-            Ok(()) => true,
-            Err(e) => {
-                warn!("写入歌词 {} 失败: {e}", lrc.display());
-                false
+/// 在 `.part` 上写标签（改名前写，避免最终文件处于半写状态）。
+/// 写失败但文件仍可解析时只告警；文件被写坏则返回错误。
+async fn tag_part(
+    part: &Path,
+    song: &Song,
+    lyric: Option<&str>,
+    cover: Option<&tags::Cover>,
+) -> Result<Written> {
+    let part = part.to_path_buf();
+    let song = song.clone();
+    let lyric = lyric.map(str::to_string);
+    let cover = cover.map(|c| tags::Cover {
+        data: c.data.clone(),
+        mime: c.mime.clone(),
+    });
+    tokio::task::spawn_blocking(move || {
+        let data = TagData {
+            song: &song,
+            lyric: lyric.as_deref(),
+            cover: cover.as_ref(),
+        };
+        match tags::write_file(&part, &data) {
+            Ok(w) => Ok(w),
+            Err(e) if tags::readable(&part) => {
+                warn!(mid = %song.mid, "写标签失败（音频完好，保留无标签文件）: {e:#}");
+                Ok(Written::default())
             }
-        },
-        Ok(None) => {
-            debug!(mid, "无歌词");
-            false
+            Err(e) => Err(e.context("写标签后文件损坏")),
         }
+    })
+    .await
+    .context("标签任务异常退出")?
+}
+
+/// 写 `.lrc`（调用方保证不覆盖已有文件，与 Python 版一致）。
+async fn write_lrc(path: &Path, text: &str) -> bool {
+    match tokio::fs::write(path, format!("{text}\n")).await {
+        Ok(()) => true,
         Err(e) => {
-            warn!(mid, "获取歌词失败: {e:#}");
+            warn!("写入歌词 {} 失败: {e}", path.display());
             false
         }
     }
@@ -200,18 +217,34 @@ async fn save_lyric(client: &reqwest::Client, mid: &str, audio: &Path) -> bool {
 async fn download_one(
     client: &reqwest::Client,
     api_client: &reqwest::Client,
+    covers: &CoverCache,
     item: &Item,
     path: &Path,
     pb: &ProgressBar,
 ) -> Outcome {
+    let lrc_path = path.with_extension("lrc");
+    let lrc_exists = tokio::fs::try_exists(&lrc_path).await.unwrap_or(false);
+    let fetch_lyric = || async {
+        match lyric::fetch(api_client, &item.song.mid).await {
+            Ok(l) => l,
+            Err(e) => {
+                warn!(mid = %item.song.mid, "获取歌词失败: {e:#}");
+                None
+            }
+        }
+    };
+    // 已存在的文件不动（包括不补标签），只补 .lrc
     if tokio::fs::try_exists(path).await.unwrap_or(false) {
-        save_lyric(api_client, &item.song.mid, path).await;
+        if !lrc_exists && let Some(text) = fetch_lyric().await {
+            write_lrc(&lrc_path, &text).await;
+        }
         return Outcome::Skipped;
     }
+    let part = part_path(path);
     let audio = async {
         let mut last = None;
         for attempt in 1..=ATTEMPTS {
-            match fetch_to(client, &item.resolved.probe.url, path, pb).await {
+            match fetch_to(client, &item.resolved.probe.url, &part, pb).await {
                 Ok(_) => return Ok(()),
                 Err(e) => {
                     debug!(mid = %item.song.mid, attempt, "下载失败: {e:#}");
@@ -222,36 +255,51 @@ async fn download_one(
                 }
             }
         }
-        let _ = tokio::fs::remove_file(part_path(path)).await;
         Err(last.expect("至少尝试一次"))
     };
-    // 歌词与音频并行获取；音频失败时不写歌词
-    let lrc_path = path.with_extension("lrc");
-    let lrc_existed = tokio::fs::try_exists(&lrc_path).await.unwrap_or(false);
-    let (audio, lyric) = tokio::join!(audio, async {
-        if lrc_existed {
-            return None;
-        }
-        lyric::fetch(api_client, &item.song.mid)
+    // 音频、歌词、封面并行获取（歌词即使 .lrc 已存在也要取，用于内嵌）
+    let (audio, lyric, cover) =
+        tokio::join!(audio, fetch_lyric(), covers.get(api_client, &item.song));
+    let result = async {
+        audio?;
+        pb.set_message(format!("{} 写入标签…", short_name(&item.song)));
+        let tags = tag_part(&part, &item.song, lyric.as_deref(), cover.as_deref()).await?;
+        tokio::fs::rename(&part, path)
             .await
-            .ok()
-            .flatten()
-    });
-    match audio {
-        Ok(()) => {
-            let lrc = match lyric {
-                Some(text) => match tokio::fs::write(&lrc_path, text + "\n").await {
-                    Ok(()) => true,
-                    Err(e) => {
-                        warn!("写入歌词 {} 失败: {e}", lrc_path.display());
-                        false
-                    }
-                },
-                None => false,
+            .with_context(|| format!("无法重命名为 {}", path.display()))?;
+        Ok::<_, anyhow::Error>(tags)
+    }
+    .await;
+    match result {
+        Ok(tags) => {
+            let lrc = match &lyric {
+                Some(text) if !lrc_exists => write_lrc(&lrc_path, text).await,
+                _ => false,
             };
-            Outcome::Downloaded { lrc }
+            Outcome::Downloaded { lrc, tags }
         }
-        Err(e) => Outcome::Failed(e),
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&part).await;
+            Outcome::Failed(e)
+        }
+    }
+}
+
+/// 汇报行的附加说明，如"（.lrc、内嵌歌词、封面）"。
+fn extras(lrc: bool, tags: &Written) -> String {
+    let parts: Vec<&str> = [
+        (lrc, ".lrc"),
+        (tags.lyric, "内嵌歌词"),
+        (tags.cover, "封面"),
+        (tags.basic, "基本标签"),
+    ]
+    .into_iter()
+    .filter_map(|(on, s)| on.then_some(s))
+    .collect();
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("（{}）", parts.join("、"))
     }
 }
 
@@ -267,6 +315,7 @@ pub async fn download_all(
         .await
         .with_context(|| format!("无法创建输出目录 {}", out_dir.display()))?;
     let paths = plan_paths(items, out_dir);
+    let covers = CoverCache::default();
 
     let mp = MultiProgress::new();
     let total = mp.add(ProgressBar::new(items.len() as u64));
@@ -297,19 +346,18 @@ pub async fn download_all(
             let bar_style = &bar_style;
             let total = &total;
             let report = &report;
+            let covers = &covers;
             async move {
                 let pb = mp.insert_before(total, ProgressBar::new(0));
                 pb.set_style(bar_style.clone());
                 pb.set_message(short_name(&item.song));
-                let outcome = download_one(client, api_client, item, path, &pb).await;
+                let outcome = download_one(client, api_client, covers, item, path, &pb).await;
                 pb.finish_and_clear();
                 mp.remove(&pb);
                 total.inc(1);
                 let name = short_name(&item.song);
                 report(match &outcome {
-                    Outcome::Downloaded { lrc, .. } => {
-                        format!("✔ {name}{}", if *lrc { "（含歌词）" } else { "" })
-                    }
+                    Outcome::Downloaded { lrc, tags } => format!("✔ {name}{}", extras(*lrc, tags)),
                     Outcome::Skipped => format!("· {name}（已存在，跳过）"),
                     Outcome::Failed(e) => format!("✘ {name}：{e:#}"),
                 });
@@ -328,7 +376,7 @@ pub async fn download_all(
 mod tests {
     use super::*;
     use crate::probe::ProbeResult;
-    use crate::qq::resolve::Source;
+    use crate::qq::resolve::{Level, Source};
 
     fn song(mid: &str, title: &str, singers: &[&str]) -> Song {
         Song {
@@ -350,6 +398,7 @@ mod tests {
             Resolved {
                 source: Source::Vkeys,
                 quality: "SQ无损".into(),
+                level: Level::Sq,
                 probe: ProbeResult {
                     url: "http://x".into(),
                     ext: ext.into(),
@@ -407,6 +456,17 @@ mod tests {
         let p = Path::new("/out/夜曲 - 周杰伦.flac");
         assert_eq!(part_path(p), Path::new("/out/夜曲 - 周杰伦.flac.part"));
         assert_eq!(p.with_extension("lrc"), Path::new("/out/夜曲 - 周杰伦.lrc"));
+    }
+
+    #[test]
+    fn extras_text() {
+        assert_eq!(extras(false, &Written::default()), "");
+        let w = Written {
+            basic: false,
+            lyric: true,
+            cover: true,
+        };
+        assert_eq!(extras(true, &w), "（.lrc、内嵌歌词、封面）");
     }
 
     #[test]
