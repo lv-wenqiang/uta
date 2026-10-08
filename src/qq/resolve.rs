@@ -295,7 +295,7 @@ async fn tang_json(session: &Session, mid: &str) -> Option<Value> {
     }
     // 只在第一次熔断时提示
     if !session.tang_exhausted.swap(true, Ordering::Relaxed) {
-        warn!("tang 请求过于频繁，本次运行不再使用 tang（配额通常几分钟后恢复）");
+        warn!("tang 请求过于频繁，本次运行不再使用 tang（实测约 1 分钟后恢复）");
     }
     None
 }
