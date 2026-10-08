@@ -15,12 +15,13 @@ use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use comfy_table::{ContentArrangement, Table, presets::UTF8_FULL_CONDENSED};
 use futures::{StreamExt, stream};
-use inquire::{InquireError, MultiSelect};
+use inquire::{InquireError, MultiSelect, Select};
 use tracing_subscriber::EnvFilter;
 
 use config::{Config, Defaults, expand_home};
 use download::{Item, Outcome, download_all, part_path, plan_paths};
 use qq::Session;
+use qq::album::{self, AlbumHit};
 use qq::resolve::{Level, ResolveOptions, resolve};
 use qq::search::{Song, search, song_detail};
 
@@ -97,6 +98,26 @@ enum Command {
         #[arg(long)]
         json: bool,
         /// 不弹出选择，直接下载全部
+        #[arg(short = 'y', long)]
+        yes: bool,
+        #[command(flatten)]
+        common: CommonArgs,
+    },
+    /// 下载 QQ 音乐专辑（关键词、专辑链接，或 --mid）
+    Album {
+        /// 专辑关键词或专辑链接（如 https://y.qq.com/n/ryqq/albumDetail/0024bjiL2aocxT）
+        #[arg(required_unless_present = "mid", conflicts_with = "mid")]
+        query: Option<String>,
+        /// 直接指定专辑：14 位 albummid 或数字 albumID
+        #[arg(long, value_name = "MID")]
+        mid: Option<String>,
+        /// 只取前 N 首
+        #[arg(short = 'n', long, value_parser = clap::value_parser!(u32).range(1..))]
+        num: Option<u32>,
+        /// 只输出 JSON，不交互、不下载（关键词时输出专辑搜索结果）
+        #[arg(long)]
+        json: bool,
+        /// 不弹出选择：关键词时取第 1 个专辑，并下载全部曲目
         #[arg(short = 'y', long)]
         yes: bool,
         #[command(flatten)]
@@ -388,22 +409,16 @@ fn interactive() -> bool {
     std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
 }
 
-async fn cmd_playlist(
+/// 歌单 / 专辑共用：解析 → JSON 或表格 → 选择（默认全选）→ 下载到 `<输出目录>/<子目录>/`。
+async fn download_collection(
     session: &Session,
-    input: &str,
+    mut songs: Vec<Song>,
+    subdir: &str,
     num: Option<u32>,
     json: bool,
     yes: bool,
     settings: &Settings,
 ) -> Result<bool> {
-    let id = qq::playlist::resolve_id(session, input).await?;
-    let playlist = qq::playlist::fetch(session, &id).await?;
-    let total = playlist.songs.len();
-    eprintln!("歌单《{}》（{id}）共 {total} 首", playlist.name);
-    if total == 0 {
-        anyhow::bail!("歌单为空");
-    }
-    let mut songs = playlist.songs;
     if let Some(n) = num {
         songs.truncate(n as usize);
     }
@@ -427,14 +442,148 @@ async fn cmd_playlist(
         }
         picked.into_iter().map(|i| items[i].clone()).collect()
     };
-    // 与 Python 版一致：歌单下载到以歌单名命名的子目录
     let settings = Settings {
-        output: settings
-            .output
-            .join(download::sanitize_filename(&playlist.name)),
+        output: settings.output.join(download::sanitize_filename(subdir)),
         ..*settings
     };
     download_and_report(&selected, &settings).await
+}
+
+async fn cmd_playlist(
+    session: &Session,
+    input: &str,
+    num: Option<u32>,
+    json: bool,
+    yes: bool,
+    settings: &Settings,
+) -> Result<bool> {
+    let id = qq::playlist::resolve_id(session, input).await?;
+    let playlist = qq::playlist::fetch(session, &id).await?;
+    let total = playlist.songs.len();
+    eprintln!("歌单《{}》（{id}）共 {total} 首", playlist.name);
+    if total == 0 {
+        anyhow::bail!("歌单为空");
+    }
+    // 与 Python 版一致：歌单下载到以歌单名命名的子目录
+    download_collection(
+        session,
+        playlist.songs,
+        &playlist.name,
+        num,
+        json,
+        yes,
+        settings,
+    )
+    .await
+}
+
+fn print_album_table(hits: &[AlbumHit]) {
+    let mut table = Table::new();
+    table
+        .load_style(UTF8_FULL_CONDENSED)
+        .set_content_arrangement(ContentArrangement::Dynamic)
+        .set_header(["#", "专辑", "歌手", "曲目数", "发行日期", "mid"]);
+    for (i, h) in hits.iter().enumerate() {
+        table.add_row([
+            (i + 1).to_string(),
+            h.name.clone(),
+            h.singer.clone(),
+            h.song_num.to_string(),
+            h.publish_date.clone(),
+            h.mid.clone(),
+        ]);
+    }
+    println!("{table}");
+}
+
+/// 单选一张专辑；取消返回 None。
+fn choose_album(hits: &[AlbumHit]) -> Result<Option<usize>> {
+    let labels: Vec<String> = hits
+        .iter()
+        .enumerate()
+        .map(|(i, h)| {
+            format!(
+                "{:>2}. {} - {}（{} 首，{}）",
+                i + 1,
+                h.name,
+                h.singer,
+                h.song_num,
+                h.publish_date
+            )
+        })
+        .collect();
+    match Select::new("选择专辑：", labels)
+        .with_page_size(15)
+        .with_help_message("↑↓ 移动，输入可过滤，回车 确认，Esc 取消")
+        .raw_prompt()
+    {
+        Ok(o) => Ok(Some(o.index)),
+        Err(InquireError::OperationCanceled | InquireError::OperationInterrupted) => Ok(None),
+        Err(e) => Err(e).context("交互选择失败"),
+    }
+}
+
+async fn cmd_album(
+    session: &Session,
+    query: Option<&str>,
+    mid: Option<&str>,
+    num: Option<u32>,
+    json: bool,
+    yes: bool,
+    settings: &Settings,
+) -> Result<bool> {
+    let album_ref = match (mid, query) {
+        (Some(m), _) => album::parse_mid_arg(m)
+            .with_context(|| format!("--mid 需要 14 位 albummid 或数字 albumID，收到：{m}"))?,
+        (None, Some(q)) => match album::parse_link(q) {
+            Some(r) => r,
+            None => {
+                let hits = album::search(session, q, 10).await?;
+                if hits.is_empty() {
+                    anyhow::bail!("没有搜索到“{q}”相关的专辑");
+                }
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&hits)?);
+                    return Ok(true);
+                }
+                print_album_table(&hits);
+                let idx = if yes {
+                    eprintln!("-y：选择第 1 个结果《{}》", hits[0].name);
+                    0
+                } else if !interactive() {
+                    eprintln!(
+                        "非交互环境，无法选择专辑。可用 `uta album --mid <mid>`、专辑链接，或加 -y 选第 1 个结果。"
+                    );
+                    return Ok(true);
+                } else {
+                    match choose_album(&hits)? {
+                        Some(i) => i,
+                        None => {
+                            eprintln!("未选择专辑");
+                            return Ok(true);
+                        }
+                    }
+                };
+                album::AlbumRef::Mid(hits[idx].mid.clone())
+            }
+        },
+        (None, None) => unreachable!("clap 保证至少有一个"),
+    };
+    let album = album::fetch(session, &album_ref).await?;
+    let date = if album.publish_date.is_empty() {
+        String::new()
+    } else {
+        format!("，{}", album.publish_date)
+    };
+    eprintln!(
+        "专辑《{}》 - {}（{}{date}）共 {} 首",
+        album.name,
+        album.singers.join(", "),
+        album.mid,
+        album.songs.len()
+    );
+    let subdir = album.dir_name();
+    download_collection(session, album.songs, &subdir, num, json, yes, settings).await
 }
 
 async fn cmd_get(session: &Session, mids: &[String], settings: &Settings) -> Result<bool> {
@@ -554,6 +703,26 @@ async fn run(cli: Cli) -> Result<bool> {
             let settings = common.settings(&defaults)?;
             cmd_playlist(&session, playlist, *num, *json, *yes, &settings).await
         }
+        Command::Album {
+            query,
+            mid,
+            num,
+            json,
+            yes,
+            common,
+        } => {
+            let settings = common.settings(&defaults)?;
+            cmd_album(
+                &session,
+                query.as_deref(),
+                mid.as_deref(),
+                *num,
+                *json,
+                *yes,
+                &settings,
+            )
+            .await
+        }
         Command::Config { .. } => unreachable!("已在前面处理"),
     }
 }
@@ -646,6 +815,33 @@ mod tests {
             ("https://y.qq.com/n/ryqq/playlist/1", Some(5), true, false)
         );
         assert!(Cli::try_parse_from(["uta", "playlist", "1", "-n", "0"]).is_err());
+
+        let cli = Cli::parse_from(["uta", "album", "十一月的萧邦", "-y", "-n", "3"]);
+        let Command::Album {
+            query,
+            mid,
+            num,
+            yes,
+            ..
+        } = cli.command
+        else {
+            panic!("应为 album");
+        };
+        assert_eq!(
+            (query.as_deref(), mid, num, yes),
+            (Some("十一月的萧邦"), None, Some(3), true)
+        );
+        assert!(matches!(
+            Cli::parse_from(["uta", "album", "--mid", "0024bjiL2aocxT"]).command,
+            Command::Album {
+                query: None,
+                mid: Some(_),
+                ..
+            }
+        ));
+        // 关键词与 --mid 二选一，且至少一个
+        assert!(Cli::try_parse_from(["uta", "album"]).is_err());
+        assert!(Cli::try_parse_from(["uta", "album", "x", "--mid", "y"]).is_err());
 
         assert!(matches!(
             Cli::parse_from(["uta", "config", "init", "--force"]).command,

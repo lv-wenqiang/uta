@@ -1,5 +1,6 @@
 //! QQ 音乐协议实现。
 
+pub mod album;
 pub mod api;
 pub mod playlist;
 #[cfg(feature = "qimei")]
@@ -80,4 +81,33 @@ impl Session {
     ) -> Result<Value> {
         api::call(&self.client, qimei36, ct, module, method, param).await
     }
+}
+
+/// Python 版 QQ_MUSIC_HOSTS。
+const QQ_HOSTS: &[&str] = &[
+    "y.qq.com",
+    "i.y.qq.com",
+    "m.y.qq.com",
+    "c.y.qq.com",
+    "c6.y.qq.com",
+    "music.qq.com",
+];
+
+fn host_of(url: &str) -> Option<&str> {
+    let rest = url.split_once("://")?.1;
+    let host = rest.split(['/', '?', '#']).next()?;
+    host.rsplit_once('@')
+        .map_or(host, |(_, h)| h)
+        .split(':')
+        .next()
+}
+
+/// 链接是否属于 QQ 音乐域名（含子域名）。
+pub fn is_qq_host(url: &str) -> bool {
+    host_of(url).is_some_and(|h| {
+        let h = h.to_ascii_lowercase();
+        QQ_HOSTS
+            .iter()
+            .any(|q| h == *q || h.ends_with(&format!(".{q}")))
+    })
 }

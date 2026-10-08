@@ -233,6 +233,39 @@ Rust 版 1 次请求后按品质表从高到低挑首个能通过 probe 的。
 - 找歌单 ID 的办法：搜索 `search_type=3`，响应 `body.item_songlist[].dissid`。
 - Python 把歌单下载到以歌单名命名的子目录，Rust 版同样是 `<输出目录>/<歌单名>/`。
 
+## 3.5 专辑（Python 版没有，以下全部为实测）
+
+**搜索专辑**：同歌曲搜索，`search_type = 2`，结果在 `body.item_album[]`：
+
+```json
+{"albummid": "0024bjiL2aocxT", "name": "<em>十一月的萧邦</em>", "singer": "周杰伦",
+ "singer_list": [{"name": "周杰伦"}], "song_num": 12, "publish_date": "2005-11-01", "id": 60671}
+```
+
+**曲目**：`POST musicu.fcg`，`music.musichallAlbum.AlbumSongList` / `GetAlbumSongList`
+
+```json
+"param": {"albumMid": "0024bjiL2aocxT", "albumID": 0, "begin": 0, "num": 100, "order": 2}
+```
+
+- 也可用数字 ID：`{"albumMid": "", "albumID": 60671, ...}`，响应 `data.albumMid` 会给出 mid。
+- 响应 `data.totalNum`、`data.curBegin`、`data.songList[].songInfo`；`songInfo` 与搜索 `item_song` **结构相同**。
+- 分页：`begin=5, num=5` 返回第 6–10 首；`num=1000` 也能一次返回全部（12 首 / 36 首的专辑实测）。Rust 版按 100 翻页。
+- 不存在的专辑：节点 `code = 104400`。
+- ⚠️ 曲序字段 `songInfo.index_album` **不可靠**：整张专辑连续编号（第 2 张碟从 21 继续，而不是从 1 重新开始），
+  且会重复——实测"宝丽金极品音色系列1盒2CD"（`001oz4vo1MOXFk`）中"初次尝到寂寞"和"难忘初恋情人"都是 10。
+  Rust 版写入标签的曲序用**曲目列表中的位置**（1..N，`order=2` 即专辑页显示顺序），总数为 N。
+- `songInfo.index_cd` 从 0 开始（上面的 2CD 专辑为 0 / 1，单碟专辑全是 0）。只有多碟时才写碟号 `index_cd + 1` / 总碟数。
+
+**详情**：`music.musichallAlbum.AlbumInfoServer` / `GetAlbumDetail`，param `{"albumMid": mid}`
+
+- `data.basicInfo.albumName`、`publishDate`、`albumType`（如"录音室专辑"）；`data.singer.singerList[].name`。
+
+**专辑链接**：`/n/ryqq/albumDetail/{mid}`、`/n/yqq/album/{mid}.html`、`?albummid=` / `?albumId=`（移动端分享页）。
+
+Rust 版 `uta album` 下载到 `<输出目录>/<歌手> - <专辑名>/`，文件名不带曲序，曲序/碟号写入标签
+（Vorbis `TRACKNUMBER`/`TRACKTOTAL`/`DISCNUMBER`/`DISCTOTAL`、ID3 `TRCK`/`TPOS`、MP4 `trkn`/`disk`），已有则不覆盖。
+
 ## 4. 链接验证 probe
 
 `misc.py` `AudioLinkTester.test`：

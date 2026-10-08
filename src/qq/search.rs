@@ -18,8 +18,18 @@ pub const PAGE_SIZE: usize = 10;
 /// 接口偶发返回 code=0 但 item_song 为空，需重试。
 const EMPTY_RETRIES: usize = 3;
 
+/// 专辑内的曲序信息（只在 `album` 命令中填充，写入标签用）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Track {
+    /// 在专辑曲目列表中的位置（从 1 开始）
+    pub number: u32,
+    pub total: u32,
+    /// (碟号, 总碟数)，只有多碟专辑才有
+    pub disc: Option<(u32, u32)>,
+}
+
 /// 搜索结果中的一首歌（仅保留下游需要的字段）。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct Song {
     pub mid: String,
     pub title: String,
@@ -32,6 +42,8 @@ pub struct Song {
     pub size_flac: u64,
     pub size_320mp3: u64,
     pub size_hires: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub track: Option<Track>,
 }
 
 impl Song {
@@ -92,6 +104,7 @@ impl Song {
             size_flac: size("size_flac"),
             size_320mp3: size("size_320mp3"),
             size_hires: size("size_hires"),
+            track: None,
         })
     }
 }
@@ -127,24 +140,49 @@ pub fn plan_pages(limit: usize, page_size: usize) -> Vec<(usize, usize)> {
         .collect()
 }
 
-fn parse_items(node: &Value) -> Vec<Song> {
-    node.pointer("/data/body/item_song")
+/// 搜索类型（qqutils.py `SearchType`）。
+#[derive(Debug, Clone, Copy)]
+pub enum SearchType {
+    Song,
+    Album,
+}
+
+impl SearchType {
+    fn code(self) -> u32 {
+        match self {
+            SearchType::Song => 0,
+            SearchType::Album => 2,
+        }
+    }
+
+    fn items_key(self) -> &'static str {
+        match self {
+            SearchType::Song => "item_song",
+            SearchType::Album => "item_album",
+        }
+    }
+}
+
+fn parse_items(node: &Value, ty: SearchType) -> Vec<Value> {
+    node.pointer(&format!("/data/body/{}", ty.items_key()))
         .and_then(Value::as_array)
-        .map(|arr| arr.iter().filter_map(Song::from_item).collect())
+        .cloned()
         .unwrap_or_default()
 }
 
-async fn search_page(
+/// 取一页原始结果；空结果时更换 QIMEI36 重试。
+pub async fn search_page(
     session: &Session,
     keyword: &str,
+    ty: SearchType,
     page_num: usize,
     page_size: usize,
-) -> Result<Vec<Song>> {
+) -> Result<Vec<Value>> {
     for attempt in 1..=EMPTY_RETRIES {
         let param = json!({
             "searchid": random_searchid(),
             "query": keyword,
-            "search_type": 0,
+            "search_type": ty.code(),
             "num_per_page": page_size,
             "page_num": page_num,
             "highlight": 1,
@@ -155,10 +193,10 @@ async fn search_page(
             .call(&qimei36, "11", MODULE, METHOD, param)
             .await
             .with_context(|| format!("搜索第 {page_num} 页失败"))?;
-        let songs = parse_items(&node);
-        if !songs.is_empty() {
-            debug!(page_num, count = songs.len(), "搜索页完成");
-            return Ok(songs);
+        let items = parse_items(&node, ty);
+        if !items.is_empty() {
+            debug!(page_num, count = items.len(), "搜索页完成");
+            return Ok(items);
         }
         // 当前 QIMEI36 被限流时也是 code=0 + 空列表，与"真没结果"无法区分，只能换 QIMEI36 重试
         if attempt < EMPTY_RETRIES {
@@ -177,13 +215,14 @@ pub async fn search(session: &Session, keyword: &str, limit: usize) -> Result<Ve
     let results = try_join_all(
         pages
             .iter()
-            .map(|&(page, size)| search_page(session, keyword, page, size)),
+            .map(|&(page, size)| search_page(session, keyword, SearchType::Song, page, size)),
     )
     .await?;
     let mut seen = std::collections::HashSet::new();
     Ok(results
-        .into_iter()
+        .iter()
         .flatten()
+        .filter_map(Song::from_item)
         .filter(|s| seen.insert(s.mid.clone()))
         .take(limit)
         .collect())
@@ -263,12 +302,17 @@ mod tests {
     fn parse_body() {
         let node =
             json!({"data": {"body": {"item_song": [{"mid": "a"}, {"mid": ""}, {"mid": "b"}]}}});
-        let songs = parse_items(&node);
+        let songs: Vec<Song> = parse_items(&node, SearchType::Song)
+            .iter()
+            .filter_map(Song::from_item)
+            .collect();
         assert_eq!(
             songs.iter().map(|s| s.mid.as_str()).collect::<Vec<_>>(),
             ["a", "b"]
         );
-        assert!(parse_items(&json!({})).is_empty());
+        assert!(parse_items(&json!({}), SearchType::Song).is_empty());
+        let albums = json!({"data": {"body": {"item_album": [{"albummid": "x"}]}}});
+        assert_eq!(parse_items(&albums, SearchType::Album).len(), 1);
     }
 }
 

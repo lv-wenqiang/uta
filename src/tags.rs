@@ -105,6 +105,8 @@ pub struct Written {
     pub basic: bool,
     pub lyric: bool,
     pub cover: bool,
+    /// 曲序 / 碟号
+    pub track: bool,
 }
 
 /// 各格式标签的最小写接口。标题/专辑/歌手的读取与标题/专辑的写入走 `Accessor`。
@@ -196,6 +198,21 @@ pub fn apply<T: Target>(tag: &mut T, data: &TagData) -> Written {
     if tag.artist().is_none() && !song.singers.is_empty() {
         tag.set_artists(&song.singers);
         w.basic = true;
+    }
+    // 曲序只在专辑下载时有（Vorbis TRACKNUMBER/TRACKTOTAL、ID3 TRCK、MP4 trkn）
+    if let Some(t) = song.track {
+        if tag.track().is_none() {
+            tag.set_track(t.number);
+            tag.set_track_total(t.total);
+            w.track = true;
+        }
+        if let Some((disc, discs)) = t.disc
+            && tag.disk().is_none()
+        {
+            tag.set_disk(disc);
+            tag.set_disk_total(discs);
+            w.track = true;
+        }
     }
     if let Some(text) = data.lyric.filter(|t| !t.trim().is_empty())
         && !tag.has_lyric()
@@ -302,6 +319,7 @@ mod tests {
             size_flac: 0,
             size_320mp3: 0,
             size_hires: 0,
+            track: None,
         }
     }
 
@@ -317,6 +335,7 @@ mod tests {
             basic: true,
             lyric: true,
             cover: true,
+            track: false,
         }
     }
 
@@ -405,6 +424,82 @@ mod tests {
         assert_eq!(apply(&mut tag, &data), Written::default());
     }
 
+    fn album_song(number: u32, total: u32, disc: Option<(u32, u32)>) -> Song {
+        Song {
+            track: Some(crate::qq::search::Track {
+                number,
+                total,
+                disc,
+            }),
+            ..song()
+        }
+    }
+
+    #[test]
+    fn track_written_per_format() {
+        let s = album_song(3, 12, None);
+        let data = TagData {
+            song: &s,
+            lyric: None,
+            cover: None,
+        };
+        let mut vc = VorbisComments::default();
+        assert!(apply(&mut vc, &data).track);
+        assert_eq!(
+            (vc.get("TRACKNUMBER"), vc.get("TRACKTOTAL")),
+            (Some("3"), Some("12"))
+        );
+        assert_eq!(vc.get("DISCNUMBER"), None);
+
+        let mut id3 = Id3v2Tag::default();
+        assert!(apply(&mut id3, &data).track);
+        assert_eq!((id3.track(), id3.track_total()), (Some(3), Some(12)));
+
+        let mut ilst = Ilst::default();
+        assert!(apply(&mut ilst, &data).track);
+        assert_eq!((ilst.track(), ilst.track_total()), (Some(3), Some(12)));
+
+        // 无曲序信息（非专辑下载）时不写
+        let plain = song();
+        let mut vc = VorbisComments::default();
+        let w = apply(
+            &mut vc,
+            &TagData {
+                song: &plain,
+                lyric: None,
+                cover: None,
+            },
+        );
+        assert!(!w.track);
+        assert_eq!(vc.get("TRACKNUMBER"), None);
+    }
+
+    #[test]
+    fn disc_and_keep_existing_track() {
+        let s = album_song(22, 36, Some((2, 2)));
+        let data = TagData {
+            song: &s,
+            lyric: None,
+            cover: None,
+        };
+        let mut vc = VorbisComments::default();
+        apply(&mut vc, &data);
+        assert_eq!(
+            (vc.get("DISCNUMBER"), vc.get("DISCTOTAL")),
+            (Some("2"), Some("2"))
+        );
+
+        let mut vc = VorbisComments::default();
+        vc.push("TRACKNUMBER".into(), "7".into());
+        vc.push("DISCNUMBER".into(), "1".into());
+        let w = apply(&mut vc, &data);
+        assert!(!w.track);
+        assert_eq!(
+            (vc.get("TRACKNUMBER"), vc.get("DISCNUMBER")),
+            (Some("7"), Some("1"))
+        );
+    }
+
     #[test]
     fn blank_lyric_ignored() {
         let s = song();
@@ -488,6 +583,26 @@ mod tests {
         let before = std::fs::read(&path).unwrap();
         assert_eq!(write_file(&path, &data).unwrap(), Written::default());
         assert_eq!(std::fs::read(&path).unwrap(), before);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn flac_track_roundtrip() {
+        let (dir, path) = temp_file("flac-track", &flac(&["TITLE=夜曲"]));
+        let s = album_song(1, 12, None);
+        let w = write_file(
+            &path,
+            &TagData {
+                song: &s,
+                lyric: None,
+                cover: None,
+            },
+        )
+        .unwrap();
+        assert!(w.track);
+        let tagged = open(&path).unwrap();
+        let tag = tagged.primary_tag().unwrap();
+        assert_eq!((tag.track(), tag.track_total()), (Some(1), Some(12)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

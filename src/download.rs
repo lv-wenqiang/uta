@@ -291,6 +291,7 @@ fn extras(lrc: bool, tags: &Written) -> String {
         (lrc, ".lrc"),
         (tags.lyric, "内嵌歌词"),
         (tags.cover, "封面"),
+        (tags.track, "曲序"),
         (tags.basic, "基本标签"),
     ]
     .into_iter()
@@ -389,6 +390,7 @@ mod tests {
             size_flac: 0,
             size_320mp3: 0,
             size_hires: 0,
+            track: None,
         }
     }
 
@@ -465,8 +467,9 @@ mod tests {
             basic: false,
             lyric: true,
             cover: true,
+            track: true,
         };
-        assert_eq!(extras(true, &w), "（.lrc、内嵌歌词、封面）");
+        assert_eq!(extras(true, &w), "（.lrc、内嵌歌词、封面、曲序）");
     }
 
     #[test]

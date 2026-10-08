@@ -434,6 +434,7 @@ mod net_tests {
             size_flac: 0,
             size_320mp3: 0,
             size_hires: 0,
+            track: None,
         };
         let opts = ResolveOptions {
             lossless_only: false,

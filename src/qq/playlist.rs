@@ -7,20 +7,10 @@ use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use tracing::debug;
 
-use super::Session;
 use super::search::{Song, clean_text};
+use super::{Session, is_qq_host};
 
 const ENDPOINT: &str = "https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg";
-/// Python 版 QQ_MUSIC_HOSTS。
-const QQ_HOSTS: &[&str] = &[
-    "y.qq.com",
-    "i.y.qq.com",
-    "m.y.qq.com",
-    "c.y.qq.com",
-    "c6.y.qq.com",
-    "music.qq.com",
-];
-
 #[derive(Debug)]
 pub struct Playlist {
     pub name: String,
@@ -29,24 +19,6 @@ pub struct Playlist {
 
 fn is_id(s: &str) -> bool {
     !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit())
-}
-
-fn host_of(url: &str) -> Option<&str> {
-    let rest = url.split_once("://")?.1;
-    let host = rest.split(['/', '?', '#']).next()?;
-    host.rsplit_once('@')
-        .map_or(host, |(_, h)| h)
-        .split(':')
-        .next()
-}
-
-pub fn is_qq_host(url: &str) -> bool {
-    host_of(url).is_some_and(|h| {
-        let h = h.to_ascii_lowercase();
-        QQ_HOSTS
-            .iter()
-            .any(|q| h == *q || h.ends_with(&format!(".{q}")))
-    })
 }
 
 /// 从纯数字 ID 或歌单链接中取出歌单 ID；取不到返回 None（可能是需要跳转的短链）。
@@ -99,6 +71,7 @@ pub fn song_from_playlist_item(item: &Value) -> Option<Song> {
         size_flac: size("sizeflac"),
         size_320mp3: size("size320"),
         size_hires: 0,
+        track: None,
     })
 }
 
