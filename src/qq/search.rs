@@ -189,6 +189,25 @@ pub async fn search(session: &Session, keyword: &str, limit: usize) -> Result<Ve
         .collect())
 }
 
+/// 按 songmid 查歌曲详情（`get` 子命令用）；`track_info` 与 `item_song` 结构相同。
+pub async fn song_detail(session: &Session, mid: &str) -> Result<Song> {
+    let qimei36 = session.qimei36().await;
+    let node = session
+        .call(
+            &qimei36,
+            "11",
+            "music.pf_song_detail_svr",
+            "get_song_detail_yqq",
+            json!({ "song_mid": mid }),
+        )
+        .await
+        // 实测：不存在的 mid 返回 code=404
+        .with_context(|| format!("查询歌曲 {mid} 失败（mid 可能不存在）"))?;
+    node.pointer("/data/track_info")
+        .and_then(Song::from_item)
+        .with_context(|| format!("歌曲 {mid} 不存在"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

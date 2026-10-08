@@ -1,21 +1,26 @@
 mod config;
+mod download;
+mod lyric;
 mod probe;
 mod qq;
 
-use std::path::PathBuf;
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use comfy_table::{ContentArrangement, Table, presets::UTF8_FULL_CONDENSED};
 use futures::{StreamExt, stream};
-use serde::Serialize;
+use inquire::{InquireError, MultiSelect};
 use tracing_subscriber::EnvFilter;
 
 use config::Config;
+use download::{Item, Outcome, download_all};
 use qq::Session;
-use qq::resolve::{Resolved, resolve};
-use qq::search::{Song, search};
+use qq::resolve::resolve;
+use qq::search::{Song, search, song_detail};
 
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36";
 
@@ -36,43 +41,67 @@ struct Cli {
     command: Command,
 }
 
+#[derive(Args, Clone)]
+struct CommonArgs {
+    /// 只保留无损结果（第三方接口拿不到无损即丢弃）
+    #[arg(long)]
+    lossless: bool,
+    /// 输出目录
+    #[arg(short = 'o', long, value_name = "DIR", default_value = ".")]
+    output: PathBuf,
+    /// 解析并发数
+    #[arg(short = 'j', long, default_value_t = 8, value_parser = clap::value_parser!(u16).range(1..=64))]
+    jobs: u16,
+    /// 下载并发数
+    #[arg(short = 'J', long, default_value_t = 4, value_parser = clap::value_parser!(u16).range(1..=16))]
+    download_jobs: u16,
+}
+
 #[derive(Subcommand)]
 enum Command {
-    /// 搜索歌曲并解析下载直链
+    /// 搜索歌曲 → 表格 → 交互多选 → 下载
     Search {
         /// 搜索关键词
         keyword: String,
         /// 取多少条搜索结果
         #[arg(short = 'n', long, default_value_t = 10, value_parser = clap::value_parser!(u16).range(1..=200))]
         num: u16,
-        /// 只保留无损结果（第三方接口拿不到无损即丢弃）
-        #[arg(long)]
-        lossless: bool,
-        /// 输出 JSON 而不是表格
+        /// 只输出 JSON，不交互、不下载
         #[arg(long)]
         json: bool,
-        /// 解析并发数
-        #[arg(short = 'j', long, default_value_t = 8, value_parser = clap::value_parser!(u16).range(1..=64))]
-        jobs: u16,
+        #[command(flatten)]
+        common: CommonArgs,
+    },
+    /// 按 songmid 直接下载（非交互）
+    Get {
+        /// 一个或多个 songmid
+        #[arg(required = true, value_name = "MID")]
+        mids: Vec<String>,
+        #[command(flatten)]
+        common: CommonArgs,
     },
 }
 
-#[derive(Serialize)]
-struct Item {
-    #[serde(flatten)]
-    song: Song,
-    cover_url: Option<String>,
-    #[serde(flatten)]
-    resolved: Resolved,
-}
-
-fn build_client() -> Result<reqwest::Client> {
+fn client_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .user_agent(USER_AGENT)
         .connect_timeout(Duration::from_secs(5))
+}
+
+/// 接口请求：连接 5s、总计 15s。
+fn build_api_client() -> Result<reqwest::Client> {
+    client_builder()
         .timeout(Duration::from_secs(15))
         .build()
         .context("初始化 HTTP 客户端失败")
+}
+
+/// 下载：单首可达 200MB，总时长无法设上限；改为连接 5s + 读取空闲 15s，仍不会无限挂起。
+fn build_download_client() -> Result<reqwest::Client> {
+    client_builder()
+        .read_timeout(Duration::from_secs(15))
+        .build()
+        .context("初始化下载客户端失败")
 }
 
 fn init_logging(verbose: u8) {
@@ -125,43 +154,27 @@ fn print_table(items: &[Item]) {
     println!("{table}");
 }
 
-async fn cmd_search(
+/// 并发解析，保持输入顺序；返回解析成功的条目。
+async fn resolve_all(
     session: &Session,
-    keyword: &str,
-    num: usize,
+    songs: Vec<Song>,
     lossless: bool,
-    json: bool,
     jobs: usize,
-) -> Result<()> {
-    let songs = search(session, keyword, num).await?;
-    if songs.is_empty() {
-        anyhow::bail!("没有搜索到“{keyword}”相关的歌曲");
-    }
+) -> Vec<Item> {
     let found = songs.len();
-    eprintln!("搜索到 {found} 首，正在解析直链（并发 {jobs}）…");
-
+    eprintln!("正在解析 {found} 首的直链（并发 {jobs}）…");
     let mut resolved: Vec<(usize, Item)> = stream::iter(songs.into_iter().enumerate())
         .map(|(i, song)| async move {
-            let r = resolve(session, &song, lossless).await;
-            r.map(|resolved| {
-                let cover_url = song.cover_url();
-                (
-                    i,
-                    Item {
-                        song,
-                        cover_url,
-                        resolved,
-                    },
-                )
-            })
+            resolve(session, &song, lossless)
+                .await
+                .map(|r| (i, Item::new(song, r)))
         })
         .buffer_unordered(jobs)
         .filter_map(|x| async move { x })
         .collect()
         .await;
     resolved.sort_by_key(|(i, _)| *i);
-    let items: Vec<Item> = resolved.into_iter().map(|(_, it)| it).collect();
-    let dropped = found - items.len();
+    let dropped = found - resolved.len();
     if dropped > 0 {
         let why = if lossless {
             "拿不到无损"
@@ -170,48 +183,182 @@ async fn cmd_search(
         };
         eprintln!("{dropped} 首{why}，已忽略");
     }
+    resolved.into_iter().map(|(_, it)| it).collect()
+}
+
+fn select_label(i: usize, it: &Item) -> String {
+    format!(
+        "{:>2}. {} - {} 《{}》 [{} {} {}]",
+        i + 1,
+        it.song.title,
+        it.song.singer_text(),
+        it.song.album,
+        it.resolved.probe.ext,
+        fmt_size(it.resolved.probe.size),
+        it.resolved.quality,
+    )
+}
+
+/// 交互多选；返回选中的下标。用户取消时返回空。
+fn choose(items: &[Item]) -> Result<Vec<usize>> {
+    let labels: Vec<String> = items
+        .iter()
+        .enumerate()
+        .map(|(i, it)| select_label(i, it))
+        .collect();
+    let picked = MultiSelect::new("选择要下载的歌曲：", labels)
+        .with_page_size(15)
+        .with_help_message("↑↓ 移动，空格 选择，→ 全选，← 全不选，输入可过滤，回车 确认，Esc 取消")
+        .raw_prompt();
+    match picked {
+        Ok(opts) => Ok(opts.into_iter().map(|o| o.index).collect()),
+        Err(InquireError::OperationCanceled | InquireError::OperationInterrupted) => Ok(vec![]),
+        Err(e) => Err(e).context("交互选择失败"),
+    }
+}
+
+/// 下载并打印汇总；有失败时返回 false。
+async fn download_and_report(items: &[Item], common: &CommonArgs) -> Result<bool> {
+    let client = build_download_client()?;
+    let api_client = build_api_client()?;
+    let outcomes = download_all(
+        &client,
+        &api_client,
+        items,
+        &common.output,
+        common.download_jobs as usize,
+    )
+    .await?;
+    let (mut ok, mut skipped, mut failed) = (0, 0, 0);
+    for o in &outcomes {
+        match o {
+            Outcome::Downloaded { .. } => ok += 1,
+            Outcome::Skipped => skipped += 1,
+            Outcome::Failed(_) => failed += 1,
+        }
+    }
+    eprintln!(
+        "完成：成功 {ok}，跳过 {skipped}，失败 {failed}。保存位置：{}",
+        display_dir(&common.output)
+    );
+    Ok(failed == 0)
+}
+
+fn display_dir(p: &Path) -> String {
+    std::fs::canonicalize(p)
+        .unwrap_or_else(|_| p.to_path_buf())
+        .display()
+        .to_string()
+}
+
+async fn cmd_search(
+    session: &Session,
+    keyword: &str,
+    num: usize,
+    json: bool,
+    common: &CommonArgs,
+) -> Result<bool> {
+    let songs = search(session, keyword, num).await?;
+    if songs.is_empty() {
+        anyhow::bail!("没有搜索到“{keyword}”相关的歌曲");
+    }
+    eprintln!("搜索到 {} 首", songs.len());
+    let items = resolve_all(session, songs, common.lossless, common.jobs as usize).await;
 
     if json {
         println!("{}", serde_json::to_string_pretty(&items)?);
-    } else if items.is_empty() {
+        return Ok(true);
+    }
+    if items.is_empty() {
         eprintln!(
             "没有可用的结果{}",
-            if lossless { "（--lossless）" } else { "" }
+            if common.lossless {
+                "（--lossless）"
+            } else {
+                ""
+            }
         );
-    } else {
-        print_table(&items);
+        return Ok(true);
     }
-    Ok(())
+    print_table(&items);
+    if !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
+        eprintln!("非交互环境，无法多选。可用 --json 输出结果，或用 `qqdl get <mid>...` 下载。");
+        return Ok(true);
+    }
+    let picked = choose(&items)?;
+    if picked.is_empty() {
+        eprintln!("未选择任何歌曲");
+        return Ok(true);
+    }
+    let selected: Vec<Item> = picked.into_iter().map(|i| items[i].clone()).collect();
+    download_and_report(&selected, common).await
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    let cli = Cli::parse();
-    init_logging(cli.verbose);
+async fn cmd_get(session: &Session, mids: &[String], common: &CommonArgs) -> Result<bool> {
+    let mut seen = std::collections::HashSet::new();
+    let mids: Vec<&String> = mids.iter().filter(|m| seen.insert(m.as_str())).collect();
+    let details: Vec<(usize, Result<Song>)> = stream::iter(mids.iter().enumerate())
+        .map(|(i, mid)| async move { (i, song_detail(session, mid).await) })
+        .buffer_unordered(common.jobs as usize)
+        .collect()
+        .await;
+    let mut details = details;
+    details.sort_by_key(|(i, _)| *i);
+    let mut all_ok = true;
+    let mut songs = Vec::new();
+    for (_, d) in details {
+        match d {
+            Ok(s) => songs.push(s),
+            Err(e) => {
+                all_ok = false;
+                eprintln!("✘ {e:#}");
+            }
+        }
+    }
+    if songs.is_empty() {
+        anyhow::bail!("没有可下载的歌曲");
+    }
+    let wanted = songs.len();
+    let items = resolve_all(session, songs, common.lossless, common.jobs as usize).await;
+    if items.len() < wanted {
+        all_ok = false;
+    }
+    if items.is_empty() {
+        return Ok(false);
+    }
+    print_table(&items);
+    Ok(download_and_report(&items, common).await? && all_ok)
+}
+
+async fn run(cli: Cli) -> Result<bool> {
     let config = Config::load(cli.config.as_deref())?;
     if !config.vkeys.enabled() && !config.xcvts.enabled() {
         eprintln!(
             "提示：未配置第三方接口（见 config.example.toml），只能使用官方接口，通常拿不到无损。"
         );
     }
-    let session = Session::new(build_client()?, config);
-    match cli.command {
+    let session = Session::new(build_api_client()?, config);
+    match &cli.command {
         Command::Search {
             keyword,
             num,
-            lossless,
             json,
-            jobs,
-        } => {
-            cmd_search(
-                &session,
-                &keyword,
-                num as usize,
-                lossless,
-                json,
-                jobs as usize,
-            )
-            .await
+            common,
+        } => cmd_search(&session, keyword, *num as usize, *json, common).await,
+        Command::Get { mids, common } => cmd_get(&session, mids, common).await,
+    }
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let cli = Cli::parse();
+    init_logging(cli.verbose);
+    match run(cli).await {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(e) => {
+            eprintln!("错误：{e:#}");
+            ExitCode::FAILURE
         }
     }
 }
@@ -234,12 +381,25 @@ mod tests {
         Cli::command().debug_assert();
         let cli = Cli::parse_from(["qqdl", "search", "夜曲", "-n", "20", "--lossless", "--json"]);
         let Command::Search {
-            num,
-            lossless,
-            json,
-            jobs,
-            ..
-        } = cli.command;
-        assert_eq!((num, lossless, json, jobs), (20, true, true, 8));
+            num, json, common, ..
+        } = cli.command
+        else {
+            panic!("应为 search");
+        };
+        assert_eq!(
+            (num, json, common.lossless, common.jobs),
+            (20, true, true, 8)
+        );
+        assert_eq!(common.download_jobs, 4);
+        assert_eq!(common.output, PathBuf::from("."));
+
+        let cli = Cli::parse_from(["qqdl", "get", "a", "b", "-o", "/tmp/x", "-J", "2"]);
+        let Command::Get { mids, common } = cli.command else {
+            panic!("应为 get");
+        };
+        assert_eq!(mids, ["a", "b"]);
+        assert_eq!(common.output, PathBuf::from("/tmp/x"));
+        assert_eq!(common.download_jobs, 2);
+        assert!(Cli::try_parse_from(["qqdl", "get"]).is_err());
     }
 }

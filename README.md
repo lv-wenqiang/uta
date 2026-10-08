@@ -13,6 +13,7 @@ qqdl search "十一月的萧邦"            # 搜索 → 表格 → 方向键/�
 qqdl search "晴天" -n 20 --lossless   # 取 20 条，只保留无损
 qqdl get <songmid>...                 # 按 songmid 直接下载
 qqdl search "夜曲" --json             # 只输出搜索结果 JSON，不交互
+qqdl get <mid> -o ~/Music -J 2        # 指定输出目录（默认当前目录）与下载并发（默认 4）
 ```
 
 下载产物：`<输出目录>/<歌名> - <歌手>.flac` + 同名 `.lrc`，并写入标题/歌手/专辑/歌词/封面标签。

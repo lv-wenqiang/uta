@@ -116,6 +116,8 @@ module/method：`music.search.SearchCgiService` / `DoSearchForQQMusicMobile`
 - 封面：`https://y.gtimg.cn/music/photo_new/T002R800x800M000{album.mid}.jpg`
 - `file.size_*` 可用于在解析直链前预判可用品质（Python 版未利用，可作为优化）。
 - 缺专辑信息时补查：`music.pf_song_detail_svr` / `get_song_detail_yqq`，param `{"song_mid": mid}`，取 `songinfo.data.track_info`。
+  实测 `track_info` 与 `item_song` 结构相同（mid/title/name/interval/singer/album/file），Rust 版 `get <mid>` 直接复用同一解析。
+  不存在的 mid：节点 `code = 404`，`track_info` 各字段为空串/0。
 
 ---
 
@@ -210,12 +212,18 @@ Rust 版 1 次请求后按品质表从高到低挑首个能通过 probe 的。
 - params：`songmid={mid}&g_tk=5381&loginUin=0&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8&platform=yqq`
 - header：`Referer: https://y.qq.com/portal/player.html`
 - 响应 `lyric` 字段为 base64 编码的 LRC。
+- 实测：无歌词（含不存在的 mid）返回 `{"retcode":1101,"code":1101,"subcode":1101}`，没有 `lyric` 字段。
+- 清理规则（Python `cleanlrc`）：统一换行；每行去掉首尾空白、BOM、零宽字符、NBSP；丢弃空行和只有时间戳的行（如 `[00:10.00]`）。
 
 ---
 
 ## 6. 下载与后处理
 
 - 下载：流式 GET，header `Referer: http://y.qq.com` + 浏览器 UA；失败可重试一次。
+- Rust 版超时：臻品母带单首 150–200MB，无法套用 15s 总超时；下载请求改为"连接 5s + 读取空闲 15s"
+  （reqwest `read_timeout`），其余接口请求仍是连接 5s + 总计 15s。
+- Rust 版先写 `<文件>.part`，校验字节数与 `Content-Length` 一致后再改名；目标已存在则跳过（Python 是加 `(1)` 后缀另存）。
+  同一批内重名（同歌名同歌手的不同版本）时追加 ` [mid]` 区分。
 - 文件名需清理非法字符（Python 用 `pathvalidate`）。
 - 写 `.lrc` 同名文件。
 - 标签（`songinfoutils.py`）：标题、歌手、专辑、内嵌歌词（FLAC 用 `LYRICS` Vorbis comment；MP3 用 USLT）、下载封面并内嵌；已有标签默认不覆盖。
