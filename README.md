@@ -37,10 +37,26 @@ qqdl search "晴天" -q sq              # 限制最高音质：master|atmos|hire
 
 ```bash
 cargo build --release
-# 全静态 Linux 二进制
-rustup target add x86_64-unknown-linux-musl
-cargo build --release --target x86_64-unknown-linux-musl
+
+# 全静态 Linux 二进制（x86_64-unknown-linux-musl，约 6.3MB，不依赖任何动态库）
+./scripts/build-musl.sh
+# 产物：target/x86_64-unknown-linux-musl/release/qqdl
 ```
+
+rustls 依赖的 `ring` 含 C 代码，musl 构建需要能产出 musl 目标的 C 编译器。脚本按顺序查找
+`CC_x86_64_unknown_linux_musl` 环境变量 → `x86_64-linux-musl-gcc` / `musl-gcc`（Debian/Ubuntu：`apt install musl-tools`）→ `zig`。
+
+## 配置
+
+```bash
+qqdl config init      # 生成 ~/.config/qqdl/config.toml（内容同 config.example.toml）
+qqdl config path      # 查看配置文件路径
+```
+
+- `[vkeys]` / `[xcvts]`：第三方接口地址与 apiKey，程序不内置；不配置时只走官方接口（通常拿不到无损）。
+- `[defaults]`：`output`、`max_quality`、`jobs`、`download_jobs` 的默认值。优先级：命令行 > 配置文件 > 内置默认。
+
+下载中按 Ctrl-C 会清理未完成的 `.part` 文件并以退出码 130 退出；有歌曲失败时退出码为 1。
 
 ## 不在范围内（暂不做）
 

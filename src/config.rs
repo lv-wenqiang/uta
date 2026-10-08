@@ -8,11 +8,34 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 use tracing::debug;
 
+use crate::qq::resolve::Level;
+
 #[derive(Debug, Default, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub vkeys: VkeysConfig,
     pub xcvts: XcvtsConfig,
+    pub defaults: Defaults,
+}
+
+/// 命令行未指定时使用的默认值。
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Defaults {
+    /// 输出目录，支持 `~/` 开头
+    pub output: Option<String>,
+    pub max_quality: Option<Level>,
+    pub jobs: Option<u16>,
+    pub download_jobs: Option<u16>,
+}
+
+/// 把 `~/` 开头的路径展开到家目录。
+pub fn expand_home(p: &str) -> PathBuf {
+    match p.strip_prefix("~/") {
+        Some(rest) => dirs::home_dir().map_or_else(|| PathBuf::from(p), |h| h.join(rest)),
+        None if p == "~" => dirs::home_dir().unwrap_or_else(|| PathBuf::from(p)),
+        None => PathBuf::from(p),
+    }
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]
@@ -48,7 +71,15 @@ pub fn default_path() -> Option<PathBuf> {
 
 impl Config {
     pub fn parse(text: &str) -> Result<Config> {
-        Ok(toml::from_str(text)?)
+        let c: Config = toml::from_str(text)?;
+        let d = &c.defaults;
+        if d.jobs.is_some_and(|j| !(1..=64).contains(&j)) {
+            anyhow::bail!("defaults.jobs 须在 1..=64 之间");
+        }
+        if d.download_jobs.is_some_and(|j| !(1..=16).contains(&j)) {
+            anyhow::bail!("defaults.download_jobs 须在 1..=16 之间");
+        }
+        Ok(c)
     }
 
     /// 读取配置：显式指定的路径必须存在；默认路径不存在时返回空配置。
@@ -102,6 +133,31 @@ mod tests {
         assert!(!c.xcvts.enabled());
         let c = Config::parse("[xcvts]\nurl = \"https://x\"\napi_key = \"\"").unwrap();
         assert!(!c.xcvts.enabled());
+    }
+
+    #[test]
+    fn parse_defaults() {
+        let c = Config::parse(
+            "[defaults]\noutput = \"~/Music\"\nmax_quality = \"sq\"\njobs = 4\ndownload_jobs = 2",
+        )
+        .unwrap();
+        assert_eq!(c.defaults.max_quality, Some(Level::Sq));
+        assert_eq!(
+            (c.defaults.jobs, c.defaults.download_jobs),
+            (Some(4), Some(2))
+        );
+        assert!(Config::parse("[defaults]\nmax_quality = \"ultra\"").is_err());
+        assert!(Config::parse("[defaults]\njobs = 0").is_err());
+        assert!(Config::parse("[defaults]\ndownload_jobs = 17").is_err());
+    }
+
+    #[test]
+    fn home_expansion() {
+        let home = dirs::home_dir().unwrap();
+        assert_eq!(expand_home("~/Music"), home.join("Music"));
+        assert_eq!(expand_home("~"), home);
+        assert_eq!(expand_home("/abs/~x"), PathBuf::from("/abs/~x"));
+        assert_eq!(expand_home("rel"), PathBuf::from("rel"));
     }
 
     #[test]

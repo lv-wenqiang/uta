@@ -10,7 +10,18 @@ use super::search::Song;
 use crate::probe::{ProbeResult, probe};
 
 /// 品质档位（`--max-quality`），按从低到高声明以便比较。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, clap::ValueEnum)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Serialize,
+    serde::Deserialize,
+    clap::ValueEnum,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
     /// 标准：≤192k 的 ogg/mp3/m4a

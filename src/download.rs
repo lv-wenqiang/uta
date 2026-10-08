@@ -110,7 +110,7 @@ pub fn plan_paths(items: &[Item], out_dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn part_path(path: &Path) -> PathBuf {
+pub fn part_path(path: &Path) -> PathBuf {
     let mut s = path.as_os_str().to_owned();
     s.push(".part");
     PathBuf::from(s)

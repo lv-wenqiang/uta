@@ -17,8 +17,8 @@ use futures::{StreamExt, stream};
 use inquire::{InquireError, MultiSelect};
 use tracing_subscriber::EnvFilter;
 
-use config::Config;
-use download::{Item, Outcome, download_all};
+use config::{Config, Defaults, expand_home};
+use download::{Item, Outcome, download_all, part_path, plan_paths};
 use qq::Session;
 use qq::resolve::{Level, ResolveOptions, resolve};
 use qq::search::{Song, search, song_detail};
@@ -47,18 +47,27 @@ struct CommonArgs {
     /// 只保留无损结果（第三方接口拿不到无损即丢弃）
     #[arg(long)]
     lossless: bool,
-    /// 最高音质档位（默认不限，即臻品母带，单首常达 150–200MB）
-    #[arg(short = 'q', long, value_enum, default_value_t = Level::Master)]
-    max_quality: Level,
-    /// 输出目录
-    #[arg(short = 'o', long, value_name = "DIR", default_value = ".")]
+    /// 最高音质档位 [默认: master，即臻品母带，单首常达 150–200MB]
+    #[arg(short = 'q', long, value_enum)]
+    max_quality: Option<Level>,
+    /// 输出目录 [默认: 当前目录]
+    #[arg(short = 'o', long, value_name = "DIR")]
+    output: Option<PathBuf>,
+    /// 解析并发数 [默认: 8]
+    #[arg(short = 'j', long, value_parser = clap::value_parser!(u16).range(1..=64))]
+    jobs: Option<u16>,
+    /// 下载并发数 [默认: 4]
+    #[arg(short = 'J', long, value_parser = clap::value_parser!(u16).range(1..=16))]
+    download_jobs: Option<u16>,
+}
+
+/// 合并命令行、配置文件 `[defaults]`、内置默认值后的最终设置。
+#[derive(Debug)]
+struct Settings {
+    opts: ResolveOptions,
     output: PathBuf,
-    /// 解析并发数
-    #[arg(short = 'j', long, default_value_t = 8, value_parser = clap::value_parser!(u16).range(1..=64))]
-    jobs: u16,
-    /// 下载并发数
-    #[arg(short = 'J', long, default_value_t = 4, value_parser = clap::value_parser!(u16).range(1..=16))]
-    download_jobs: u16,
+    jobs: usize,
+    download_jobs: usize,
 }
 
 #[derive(Subcommand)]
@@ -76,6 +85,11 @@ enum Command {
         #[command(flatten)]
         common: CommonArgs,
     },
+    /// 配置文件相关
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
     /// 按 songmid 直接下载（非交互）
     Get {
         /// 一个或多个 songmid
@@ -83,6 +97,18 @@ enum Command {
         mids: Vec<String>,
         #[command(flatten)]
         common: CommonArgs,
+    },
+}
+
+#[derive(Subcommand)]
+enum ConfigAction {
+    /// 显示配置文件路径
+    Path,
+    /// 用示例内容生成配置文件
+    Init {
+        /// 已存在时覆盖
+        #[arg(long)]
+        force: bool,
     },
 }
 
@@ -159,16 +185,27 @@ fn print_table(items: &[Item]) {
 }
 
 impl CommonArgs {
-    fn resolve_options(&self) -> Result<ResolveOptions> {
-        if self.lossless && self.max_quality < Level::Sq {
+    /// 优先级：命令行 > 配置文件 `[defaults]` > 内置默认。
+    fn settings(&self, d: &Defaults) -> Result<Settings> {
+        let max_level = self.max_quality.or(d.max_quality).unwrap_or(Level::Master);
+        if self.lossless && max_level < Level::Sq {
             anyhow::bail!(
-                "--lossless 与 --max-quality {} 冲突：无损至少需要 sq",
-                self.max_quality
+                "--lossless 与最高音质 {max_level} 冲突：无损至少需要 sq（可用 -q sq 覆盖配置）"
             );
         }
-        Ok(ResolveOptions {
-            lossless_only: self.lossless,
-            max_level: self.max_quality,
+        let output = match (&self.output, &d.output) {
+            (Some(p), _) => p.clone(),
+            (None, Some(p)) => expand_home(p),
+            (None, None) => PathBuf::from("."),
+        };
+        Ok(Settings {
+            opts: ResolveOptions {
+                lossless_only: self.lossless,
+                max_level,
+            },
+            output,
+            jobs: self.jobs.or(d.jobs).unwrap_or(8) as usize,
+            download_jobs: self.download_jobs.or(d.download_jobs).unwrap_or(4) as usize,
         })
     }
 }
@@ -236,18 +273,31 @@ fn choose(items: &[Item]) -> Result<Vec<usize>> {
     }
 }
 
-/// 下载并打印汇总；有失败时返回 false。
-async fn download_and_report(items: &[Item], common: &CommonArgs) -> Result<bool> {
+/// 下载并打印汇总；有失败时返回 false。Ctrl-C 时清理未完成的 `.part` 后以 130 退出。
+async fn download_and_report(items: &[Item], settings: &Settings) -> Result<bool> {
     let client = build_download_client()?;
     let api_client = build_api_client()?;
-    let outcomes = download_all(
+    let download = download_all(
         &client,
         &api_client,
         items,
-        &common.output,
-        common.download_jobs as usize,
-    )
-    .await?;
+        &settings.output,
+        settings.download_jobs,
+    );
+    let outcomes = tokio::select! {
+        r = download => r?,
+        _ = tokio::signal::ctrl_c() => {
+            // select 结束时下载 future 已被丢弃，文件句柄随之关闭
+            let mut cleaned = 0;
+            for p in plan_paths(items, &settings.output) {
+                if std::fs::remove_file(part_path(&p)).is_ok() {
+                    cleaned += 1;
+                }
+            }
+            eprintln!("\n已取消，清理了 {cleaned} 个未完成的临时文件");
+            std::process::exit(130);
+        }
+    };
     let (mut ok, mut skipped, mut failed) = (0, 0, 0);
     for o in &outcomes {
         match o {
@@ -258,7 +308,7 @@ async fn download_and_report(items: &[Item], common: &CommonArgs) -> Result<bool
     }
     eprintln!(
         "完成：成功 {ok}，跳过 {skipped}，失败 {failed}。保存位置：{}",
-        display_dir(&common.output)
+        display_dir(&settings.output)
     );
     Ok(failed == 0)
 }
@@ -275,15 +325,15 @@ async fn cmd_search(
     keyword: &str,
     num: usize,
     json: bool,
-    common: &CommonArgs,
+    settings: &Settings,
 ) -> Result<bool> {
-    let opts = common.resolve_options()?;
+    let opts = settings.opts;
     let songs = search(session, keyword, num).await?;
     if songs.is_empty() {
         anyhow::bail!("没有搜索到“{keyword}”相关的歌曲");
     }
     eprintln!("搜索到 {} 首", songs.len());
-    let items = resolve_all(session, songs, opts, common.jobs as usize).await;
+    let items = resolve_all(session, songs, opts, settings.jobs).await;
 
     if json {
         println!("{}", serde_json::to_string_pretty(&items)?);
@@ -292,7 +342,7 @@ async fn cmd_search(
     if items.is_empty() {
         eprintln!(
             "没有可用的结果{}",
-            if common.lossless {
+            if opts.lossless_only {
                 "（--lossless）"
             } else {
                 ""
@@ -311,16 +361,16 @@ async fn cmd_search(
         return Ok(true);
     }
     let selected: Vec<Item> = picked.into_iter().map(|i| items[i].clone()).collect();
-    download_and_report(&selected, common).await
+    download_and_report(&selected, settings).await
 }
 
-async fn cmd_get(session: &Session, mids: &[String], common: &CommonArgs) -> Result<bool> {
-    let opts = common.resolve_options()?;
+async fn cmd_get(session: &Session, mids: &[String], settings: &Settings) -> Result<bool> {
+    let opts = settings.opts;
     let mut seen = std::collections::HashSet::new();
     let mids: Vec<&String> = mids.iter().filter(|m| seen.insert(m.as_str())).collect();
     let details: Vec<(usize, Result<Song>)> = stream::iter(mids.iter().enumerate())
         .map(|(i, mid)| async move { (i, song_detail(session, mid).await) })
-        .buffer_unordered(common.jobs as usize)
+        .buffer_unordered(settings.jobs)
         .collect()
         .await;
     let mut details = details;
@@ -340,7 +390,7 @@ async fn cmd_get(session: &Session, mids: &[String], common: &CommonArgs) -> Res
         anyhow::bail!("没有可下载的歌曲");
     }
     let wanted = songs.len();
-    let items = resolve_all(session, songs, opts, common.jobs as usize).await;
+    let items = resolve_all(session, songs, opts, settings.jobs).await;
     if items.len() < wanted {
         all_ok = false;
     }
@@ -348,16 +398,65 @@ async fn cmd_get(session: &Session, mids: &[String], common: &CommonArgs) -> Res
         return Ok(false);
     }
     print_table(&items);
-    Ok(download_and_report(&items, common).await? && all_ok)
+    Ok(download_and_report(&items, settings).await? && all_ok)
+}
+
+fn cmd_config(action: &ConfigAction, explicit: Option<&Path>) -> Result<bool> {
+    let path = match explicit {
+        Some(p) => p.to_path_buf(),
+        None => config::default_path().context("无法确定配置目录")?,
+    };
+    match action {
+        ConfigAction::Path => {
+            let state = if path.exists() {
+                "已存在"
+            } else {
+                "不存在"
+            };
+            println!("{}", path.display());
+            eprintln!("（{state}）");
+        }
+        ConfigAction::Init { force } => {
+            if path.exists() && !force {
+                anyhow::bail!("{} 已存在，如需覆盖请加 --force", path.display());
+            }
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)
+                    .with_context(|| format!("无法创建目录 {}", dir.display()))?;
+            }
+            std::fs::write(&path, include_str!("../config.example.toml"))
+                .with_context(|| format!("无法写入 {}", path.display()))?;
+            eprintln!("已生成 {}，按需修改 [defaults] 等配置", path.display());
+        }
+    }
+    Ok(true)
+}
+
+/// 网络类错误附加一句可操作的提示。
+fn error_hint(e: &anyhow::Error) -> Option<&'static str> {
+    e.chain().find_map(|c| {
+        let re = c.downcast_ref::<reqwest::Error>()?;
+        if re.is_timeout() {
+            Some("网络请求超时，请检查网络或代理设置（HTTPS_PROXY 等环境变量）")
+        } else if re.is_connect() {
+            Some("无法连接服务器，请检查网络或代理设置（HTTPS_PROXY 等环境变量）")
+        } else {
+            None
+        }
+    })
 }
 
 async fn run(cli: Cli) -> Result<bool> {
+    if let Command::Config { action } = &cli.command {
+        return cmd_config(action, cli.config.as_deref());
+    }
     let config = Config::load(cli.config.as_deref())?;
     if !config.vkeys.enabled() && !config.xcvts.enabled() {
         eprintln!(
             "提示：未配置第三方接口（见 config.example.toml），只能使用官方接口，通常拿不到无损。"
         );
     }
+    let defaults = config.defaults.clone();
     let session = Session::new(build_api_client()?, config);
     match &cli.command {
         Command::Search {
@@ -365,8 +464,14 @@ async fn run(cli: Cli) -> Result<bool> {
             num,
             json,
             common,
-        } => cmd_search(&session, keyword, *num as usize, *json, common).await,
-        Command::Get { mids, common } => cmd_get(&session, mids, common).await,
+        } => {
+            let settings = common.settings(&defaults)?;
+            cmd_search(&session, keyword, *num as usize, *json, &settings).await
+        }
+        Command::Get { mids, common } => {
+            cmd_get(&session, mids, &common.settings(&defaults)?).await
+        }
+        Command::Config { .. } => unreachable!("已在前面处理"),
     }
 }
 
@@ -379,6 +484,9 @@ async fn main() -> ExitCode {
         Ok(false) => ExitCode::FAILURE,
         Err(e) => {
             eprintln!("错误：{e:#}");
+            if let Some(hint) = error_hint(&e) {
+                eprintln!("提示：{hint}");
+            }
             ExitCode::FAILURE
         }
     }
@@ -396,6 +504,15 @@ mod tests {
         assert_eq!(fmt_size(26_691_277), "25.45 MB");
     }
 
+    fn get_args(args: &[&str]) -> CommonArgs {
+        let mut v = vec!["qqdl", "get", "m"];
+        v.extend(args);
+        match Cli::parse_from(v).command {
+            Command::Get { common, .. } => common,
+            _ => unreachable!(),
+        }
+    }
+
     #[test]
     fn cli_parses() {
         use clap::CommandFactory;
@@ -407,42 +524,77 @@ mod tests {
         else {
             panic!("应为 search");
         };
+        assert_eq!((num, json, common.lossless), (20, true, true));
         assert_eq!(
-            (num, json, common.lossless, common.jobs),
-            (20, true, true, 8)
+            (common.jobs, common.download_jobs, common.output),
+            (None, None, None)
         );
-        assert_eq!(common.download_jobs, 4);
-        assert_eq!(common.output, PathBuf::from("."));
 
         let cli = Cli::parse_from(["qqdl", "get", "a", "b", "-o", "/tmp/x", "-J", "2"]);
         let Command::Get { mids, common } = cli.command else {
             panic!("应为 get");
         };
         assert_eq!(mids, ["a", "b"]);
-        assert_eq!(common.output, PathBuf::from("/tmp/x"));
-        assert_eq!(common.download_jobs, 2);
+        assert_eq!(common.output, Some(PathBuf::from("/tmp/x")));
+        assert_eq!(common.download_jobs, Some(2));
         assert!(Cli::try_parse_from(["qqdl", "get"]).is_err());
+        assert!(Cli::try_parse_from(["qqdl", "get", "m", "-q", "ultra"]).is_err());
+
+        assert!(matches!(
+            Cli::parse_from(["qqdl", "config", "init", "--force"]).command,
+            Command::Config {
+                action: ConfigAction::Init { force: true }
+            }
+        ));
     }
 
     #[test]
-    fn max_quality_option() {
-        let common = |args: &[&str]| {
-            let mut v = vec!["qqdl", "get", "m"];
-            v.extend(args);
-            match Cli::parse_from(v).command {
-                Command::Get { common, .. } => common,
-                _ => unreachable!(),
-            }
+    fn settings_builtin_defaults() {
+        let s = get_args(&[]).settings(&Defaults::default()).unwrap();
+        assert_eq!(s.opts.max_level, Level::Master);
+        assert!(!s.opts.lossless_only);
+        assert_eq!(s.output, PathBuf::from("."));
+        assert_eq!((s.jobs, s.download_jobs), (8, 4));
+    }
+
+    #[test]
+    fn settings_priority_cli_over_config() {
+        let d = Defaults {
+            output: Some("~/Music".into()),
+            max_quality: Some(Level::Sq),
+            jobs: Some(4),
+            download_jobs: Some(2),
         };
-        assert_eq!(common(&[]).max_quality, Level::Master);
-        let c = common(&["--max-quality", "sq", "--lossless"]);
-        let o = c.resolve_options().unwrap();
-        assert_eq!((o.max_level, o.lossless_only), (Level::Sq, true));
-        assert_eq!(common(&["-q", "hires"]).max_quality, Level::Hires);
-        let err = common(&["-q", "hq", "--lossless"])
-            .resolve_options()
+        let s = get_args(&[]).settings(&d).unwrap();
+        assert_eq!(s.opts.max_level, Level::Sq);
+        assert_eq!(s.output, dirs::home_dir().unwrap().join("Music"));
+        assert_eq!((s.jobs, s.download_jobs), (4, 2));
+
+        let s = get_args(&["-q", "hires", "-o", "out", "-j", "16", "-J", "1"])
+            .settings(&d)
+            .unwrap();
+        assert_eq!(s.opts.max_level, Level::Hires);
+        assert_eq!(s.output, PathBuf::from("out"));
+        assert_eq!((s.jobs, s.download_jobs), (16, 1));
+    }
+
+    #[test]
+    fn lossless_conflict() {
+        let none = Defaults::default();
+        let s = get_args(&["-q", "sq", "--lossless"])
+            .settings(&none)
+            .unwrap();
+        assert!(s.opts.lossless_only);
+        let err = get_args(&["-q", "hq", "--lossless"])
+            .settings(&none)
             .unwrap_err();
-        assert!(err.to_string().contains("--max-quality hq"));
-        assert!(Cli::try_parse_from(["qqdl", "get", "m", "-q", "ultra"]).is_err());
+        assert!(err.to_string().contains("最高音质 hq"));
+        // 配置里的 hq 也会冲突，可用 -q 覆盖
+        let d = Defaults {
+            max_quality: Some(Level::Hq),
+            ..Defaults::default()
+        };
+        assert!(get_args(&["--lossless"]).settings(&d).is_err());
+        assert!(get_args(&["--lossless", "-q", "sq"]).settings(&d).is_ok());
     }
 }
