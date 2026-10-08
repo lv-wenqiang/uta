@@ -1,0 +1,7 @@
+/target
+*.flac
+*.mp3
+*.ogg
+*.m4a
+*.lrc
+/config.toml

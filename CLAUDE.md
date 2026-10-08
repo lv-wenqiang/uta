@@ -1,0 +1,58 @@
+# music-rs — 给 Claude 的项目说明
+
+用 Rust 把 musicdl 的 QQ 音乐搜索/下载链路移植成单个静态可执行文件 `qqdl`。
+用户界面语言：中文（命令行输出、文档、回复都用中文）。
+
+## 必读
+
+- `README.md` — 目标功能与范围
+- `docs/qq-protocol.md` — 完整协议（接口、参数、响应路径、品质表）。**实现任何网络请求前先读这里。**
+- Python 参考实现：`/home/mofeng/play/musicdl`（只读，不要改那个仓库）。协议文档与 Python 源码冲突时，以真实请求结果为准，并更新协议文档。
+
+## 技术约定
+
+- edition 2024，`tokio` 多线程运行时；HTTP 用 `reqwest`（`default-features = false`，启用 `rustls-tls`、`json`、`stream`、`gzip`），**禁止引入 OpenSSL**，保证 `x86_64-unknown-linux-musl` 可全静态构建。
+- CLI `clap`（derive）；交互多选 `inquire`；进度 `indicatif`；表格 `comfy-table`；标签 `lofty`；错误 `anyhow` + `thiserror`；日志 `tracing`。
+- 加密：`sha1`、`md-5`、`base64`、`rsa`、`aes` + `cbc`（仅 qimei 需要，可放 feature 后面）。
+- 模块划分建议：
+  - `qq/api.rs`（comm 构造、musicu 请求）
+  - `qq/search.rs`
+  - `qq/resolve.rs`（vkeys / xcvts / GetVkey）
+  - `probe.rs`（HEAD/GET 嗅探）
+  - `lyric.rs`
+  - `download.rs`
+  - `tags.rs`
+  - `config.rs`
+  - `main.rs`
+- 所有对外请求设超时（连接 5s、总计 15s），**不允许出现无超时请求**（Python 版卡顿的教训）。
+- 解析各首歌之间完全并发（`buffer_unordered`，默认并发 8）。
+- 第三方接口地址与 apiKey 只从 `~/.config/qqdl/config.toml`（或 `--config`）读取；源码和测试里不得出现真实 key。仓库提供 `config.example.toml`，key 留空。
+
+## 与 Python 版的有意差异
+
+1. vkeys 某档无 url 时降档继续（Python 是直接放弃该接口）。
+2. 只保留 L1（vkeys、xcvts）+ 官方 GetVkey；不移植 L2~L4。
+3. `--lossless`：L1 拿不到无损就直接丢弃该结果，不走兜底。
+4. ~~MVP 阶段 QIMEI36 用回落常量~~ —— 实测回落常量被按 QIMEI36 限流（搜索周期性返回空），改为默认请求真实 qimei（`qimei` feature），失败用随机 36 位 hex，**不用回落常量**；搜索空结果时换 QIMEI36 重试。详见 `docs/qq-protocol.md`。
+5. 官方 GetVkey 一次请求带全部品质文件名（批量），不逐档串行。
+
+## 里程碑
+
+1. **M1**：搜索 + `--json` 输出（不下载），能打印 mid / 歌名 / 歌手 / 专辑 / 时长。
+2. **M2**：resolve + probe，表格里显示格式与大小；`--lossless` 过滤。
+3. **M3**：交互多选 + 并发下载 + 进度条 + `.lrc`。
+4. **M4**：lofty 写标签 + 内嵌封面/歌词。
+5. **M5**：musl 静态构建、`config.toml`、错误信息打磨。
+6. 之后可选：qimei、登录 Cookie、专辑整张下载（search_type=2 + 专辑曲目接口）、QMCv2 解密。
+
+每完成一个里程碑：`cargo fmt`、`cargo clippy -- -D warnings`、`cargo test` 全过，并用真实关键词（如"十一月的萧邦"）实际跑一次再报告结果。
+
+## 测试
+
+- 纯函数（searchid、comm 构造、文件名清理、品质表、文件头嗅探、LRC 解码）写单元测试。
+- 网络测试标 `#[ignore]`，用 `cargo test -- --ignored` 手动跑。
+- 交互界面需要真实 TTY；验证时用 `--json` 或 `get <mid>` 这类非交互子命令。
+
+## 许可
+
+原项目 PolyForm Noncommercial 1.0.0，本项目为衍生作品，同样仅限非商业用途；README 中保留免责声明。

@@ -1,0 +1,221 @@
+# QQ 音乐协议说明（移植依据）
+
+所有内容整理自 musicdl v2.14.0 源码，并于 2026-10-08 用真实请求核对过。
+Python 参考源码（以此为准，有疑问就去读）：
+
+- `/home/mofeng/play/musicdl/musicdl/modules/sources/qq.py` — 客户端主流程
+- `/home/mofeng/play/musicdl/musicdl/modules/utils/qqutils.py` — 常量、签名、qimei、公共参数
+- `/home/mofeng/play/musicdl/musicdl/modules/utils/misc.py` — `AudioLinkTester`（链接验证）
+- `/home/mofeng/play/musicdl/musicdl/modules/utils/songinfoutils.py` — 歌词保存、标签写入
+- `/home/mofeng/play/musicdl/musicdl/modules/sources/base.py` — 下载流程
+
+## 总链路
+
+```
+search(keyword)
+  └─ POST musicu.fcg  DoSearchForQQMusicMobile  → item_song[]
+for each song (并行):
+  ├─ resolve_url: vkeys(14→9) → xcvts(4 档) → 官方 GetVkey(品质表)
+  ├─ probe: HEAD（失败则 GET 8KB 嗅探）→ 格式 + 大小
+  ├─ 过滤: 码率 < 320kbps 丢弃；--lossless 时非无损丢弃
+  └─ lyric: GET fcg_query_lyric_new.fcg（base64）
+选择（交互）
+download: 流式 GET（Referer: http://y.qq.com）→ 写 .lrc → 写标签 + 封面
+```
+
+---
+
+## 1. 公共参数 `comm`
+
+所有 `musicu.fcg` 请求的 body 结构：
+
+```json
+{
+  "comm": {
+    "cv": 13020508, "v": 13020508, "QIMEI36": "<q36>",
+    "ct": "11", "tmeAppID": "qqmusic", "format": "json",
+    "inCharset": "utf-8", "outCharset": "utf-8", "uid": "3931641530"
+  },
+  "<module>.<method>": { "module": "<module>", "method": "<method>", "param": { ... } }
+}
+```
+
+- 版本：`version = "13.2.5.8"`，`version_code = 13020508`。
+- 有登录凭据时追加 `"qq": musicid, "authst": musickey, "tmeLoginType": "1"|"2"`（musickey 以 `W_X` 开头为 1，否则 2）。见 `qqutils.py` `Credential` / `buildcommonparams`。
+- 取 vkey 时 `ct` 覆盖为 `"19"`。
+- param 中的 bool 转为 0/1。
+- 序列化：`separators=(",", ":")`、`ensure_ascii=False`，UTF-8 字节作为 body。
+
+### QIMEI36
+
+`qqutils.py` `obtainqimei`：
+
+1. 随机 16 字符 `crypt_key`、`nonce`（字符集 `adbcdef1234567890`）。
+2. `key = b64(RSA_PKCS1v15(PUBLIC_KEY, crypt_key))`。
+3. `params = b64(AES-128-CBC(key=iv=crypt_key, PKCS7, json(device_payload)))`。
+4. `extra = '{"appKey":"' + APP_KEY + '"}'`，`sign = md5(key + params + str(ts*1000) + nonce + SECRET + extra)`。
+5. `POST https://api.tencentmusic.com/tme/trpc/proxy`，header 含
+   `method: GetQimei`、`service: trpc.tme_datasvr.qimeiproxy.QimeiProxy`、`appid: qimei_qq_android`、
+   `sign: md5("qimei_qq_androidpzAuCmaFAaFaHrdakPjLIEqKrGnSOOvH" + str(ts))`、`user-agent: QQMusic`、`timestamp: str(ts)`；
+   body `{"app":0,"os":1,"qimeiParams":{key,params,time:str(ts),nonce,sign,extra}}`。
+6. 响应 `data` 是 JSON 字符串，再解析取 `data.q36`。
+7. Python 版失败时回落常量 `q36 = "6c9d3cd110abca9b16311cee10001e717614"`。
+
+> ⚠️ **实测（2026-10-08）：搜索接口按 QIMEI36 限流，上面这个回落常量不可靠。**
+> 用该常量连续搜索，会周期性进入持续约 30 秒的窗口：响应 `code=0`，但 `item_song` 为空，
+> 与"真的没有结果"无法区分。同一时刻换任意新的 QIMEI36（真实 qimei 或 36 位随机 hex）均正常返回；
+> 换 `uid`、去掉 `uid`、换 `DoSearchForQQMusicDesktop` 都无效。推测该常量被大量客户端共用而被限流。
+> Rust 版做法：启动时请求真实 qimei（`qimei` feature，默认开启），失败则用 36 位随机 hex；
+> 搜索返回空结果时更换 QIMEI36 重试（最多 3 次）。**不要使用这个回落常量。**
+
+PEM 公钥在 qqutils.py 中是单行超长 base64，不符合 RFC 7468（每行 ≤64 字符），
+Rust 的 `pem-rfc7468` 会拒绝解析；Rust 版只保存 base64 主体并按 DER 解析。
+
+`SECRET`、`APP_KEY`、`PUBLIC_KEY`、设备字段（`Device` dataclass）都在 `qqutils.py` 顶部。
+~~MVP 可以先直接用回落常量 q36~~ —— 见上方实测，已改为默认请求 qimei。
+
+### 签名 sign（仅加密端点 `musics.fcg` 需要）
+
+`qqutils.py` `sign`：对 `orjson.dumps(request)`（紧凑 JSON）做 SHA1 大写 hex，按下标表取字符 + 与 SCRAMBLE 表异或后 base64 去掉 `\/+=`，拼成 `zzc...` 小写。
+MVP 使用非加密端点 `musicu.fcg`，**不需要签名**。
+
+---
+
+## 2. 搜索
+
+`POST https://u.y.qq.com/cgi-bin/musicu.fcg`
+
+Headers：`User-Agent: Mozilla/5.0 ... Chrome/148`、`Referer: https://y.qq.com/`、`Origin: https://y.qq.com/`
+
+module/method：`music.search.SearchCgiService` / `DoSearchForQQMusicMobile`
+
+```json
+"param": {"searchid": "<随机>", "query": "夜曲", "search_type": 0,
+          "num_per_page": 10, "page_num": 1, "highlight": 1, "grp": 1}
+```
+
+- `searchid = rand(1..20)*18014398509481984 + rand(0..4194304)*4294967296 + (now_ms % 86400000)`，转字符串。
+- `search_type`：0 歌曲、2 专辑、3 歌单（见 `SearchType`）。
+- 分页：要 N 条就按 `num_per_page` 拆成多页，各页并行请求。
+
+响应路径：`["music.search.SearchCgiService.DoSearchForQQMusicMobile"].data.body.item_song[]`
+
+每首歌关键字段（实测）：
+
+```json
+{"mid": "001zMQr71F1Qo8", "title": "夜曲", "interval": 226,
+ "singer": [{"mid": "0025NhlN2yWrP4", "name": "周杰伦"}],
+ "album":  {"mid": "0024bjiL2aocxT", "name": "十一月的萧邦", "title": "十一月的萧邦"},
+ "file":   {"media_mid": "0024jrso28p8VA", "size_flac": 26691277, "size_320mp3": 9075745,
+            "size_hires": 0, "hires_bitdepth": 0, ...}}
+```
+
+- ⚠️ `highlight=1` 时 `title`、`album.title` 等字段会带 `<em>…</em>` 高亮标签（实测 `album.title = "<em>十一月的萧邦</em>"`）。
+  Python 版靠 `legalizestring` 隐式剥离；Rust 版取专辑名优先用 `album.name`（无标签），并统一剥离 HTML 标签。
+- 空结果：限流时同样返回 `code=0` + 空 `item_song`，见上文 QIMEI36 一节。
+- 封面：`https://y.gtimg.cn/music/photo_new/T002R800x800M000{album.mid}.jpg`
+- `file.size_*` 可用于在解析直链前预判可用品质（Python 版未利用，可作为优化）。
+- 缺专辑信息时补查：`music.pf_song_detail_svr` / `get_song_detail_yqq`，param `{"song_mid": mid}`，取 `songinfo.data.track_info`。
+
+---
+
+## 3. 取下载直链
+
+按顺序尝试，拿到"有效且是音频"的链接即停。
+
+### 3.1 vkeys（L1，无鉴权，实测最快 ~0.2s）
+
+`GET https://api.vkeys.cn/music/tencent/song/link?mid={mid}&quality={q}`
+
+- 依次尝试 `q = 14, 13, 12, 11, 10, 9`
+  （14 臻品母带2.0 / 13 臻品全景声 / 12 杜比全景声 / 11 Hi-Res / 10 SQ无损 / 9 HQ增强）
+- 响应：`{"code":0,"data":{"url":"http://ws.stream.qqmusic.qq.com/F000....flac?...","kbps":"942kbps",...}}`
+- ⚠️ Python 版遇到某档 `data.url` 为空就 `break` 整个接口（不降档）。实测 12 档常常为空、而 11/10 有，**Rust 版应改为 `continue` 降档**。
+- 实测某些档返回的 URL 会 404（如 11 档 `RS01...flac`），必须经过 probe 验证。
+- 实测（2026-10-08，夜曲 `001zMQr71F1Qo8`，每次 ~0.2s）：
+
+  | q | 结果 |
+  |---|---|
+  | 14 | `AI00….flac`，`kbps: "5497kbps"`，155,620,200 字节（臻品母带，单首 150–200MB 很常见） |
+  | 13 | `Q000….flac`，921kbps，26,097,982 字节 |
+  | 12 | `{"code":110000,"message":"HTTP客户端异常：音源获取失败。"}`，无 `data` |
+  | 11 | `RS01….flac`，`kbps: "0kbps"`，HEAD **404** |
+  | 10 | `F000….flac`，942kbps，26,691,277 字节（= 搜索结果 `size_flac`） |
+  | 9 | `O800….ogg`，344kbps，HEAD **404** |
+
+  因此按 Python 的"首个有效档即停"，默认几乎总是拿到 14 档臻品母带。同一首歌的 14/13 档偶有时有时无。
+
+### 3.2 xcvts（L1，需 apiKey）
+
+`GET https://api.xcvts.cn/api/music/qq?apiKey={key}&mid={mid}&type={quality}`
+
+- `type` 依次：`臻品母带`、`臻品全景声`、`臻品2.0`、`SQ无损`
+- 响应：`data.music`（直链）、`data.title`、`data.singer`、`data.lyric`
+- ⚠️ **实测 2026-10-08 已下架**：HTTP 200，`Content-Type: text/html`，正文为纯文本"接口已下架或不存在"。
+  Rust 版遇到非 JSON 响应即放弃整个 xcvts 接口（不再试其他档）。
+- apiKey 见 `qq.py` `_parsewithxcvtsapi` 的 `REQUEST_KEYS`（`"charlespikachu" + base64(key)`，去掉前 14 字符再 b64 解码）。**这是原作者申请的 key，Rust 版只从配置文件读取，不要硬编码进源码。**
+
+### 3.3 官方 GetVkey（兜底；有登录凭据时是唯一路径）
+
+`POST musicu.fcg`，module/method：`music.vkey.GetVkey` / `UrlGetVkey`，`comm.ct = "19"`
+
+```json
+"param": {"filename": ["F000{mid}{mid}.flac"], "guid": "<32位随机hex>",
+          "songmid": ["{mid}"], "songtype": [0]}
+```
+
+品质表（从高到低，`qqutils.py` `SongFileType.SORTED_QUALITIES`）：
+
+| 前缀 | 扩展名 | 含义 |
+|---|---|---|
+| AI00 | .flac | 臻品母带 |
+| Q000 | .flac | 全景声 2.0 |
+| Q001 | .flac | 全景声 5.1 |
+| F000 | .flac | 无损 |
+| O801 / O800 / O600 / O400 | .ogg | 640/320/192/96k |
+| M800 / M500 | .mp3 | 320k / 128k |
+| C600 / C400 / C200 | .m4a | 192/96/48k |
+
+响应：`["music.vkey.GetVkey.UrlGetVkey"].data.midurlinfo[0].purl`（或 `wifiurl`），为空表示无权限（此时 `result = 22`）。
+
+**批量请求（Rust 版用法）**：`filename` / `songmid` / `songtype` 三个数组可一次带上全部 13 个品质，
+`midurlinfo` 逐项返回（以 `filename` 对应），实测结果与逐个请求一致。Python 版是逐档串行请求，最多 13 次；
+Rust 版 1 次请求后按品质表从高到低挑首个能通过 probe 的。
+实测免费歌曲"小星星"（`002MicCm2pZIuc`）无凭据时 O801 / O600 / O400 / M500 / C400 / C200 有 purl，其余 `result=22`；
+付费歌曲（`pay.pay_play = 1`，如夜曲）全部为空。
+完整 URL = `https://isure.stream.qqmusic.qq.com/` + purl。
+无 VIP 凭据时通常只能拿到 M500 / C400 这类低品质。
+
+加密端点（`music.vkey.GetEVkey` / `CgiGetEVkey`，`musics.fcg?sign=`，文件为 `.mflac/.mgg`，带 `ekey`）**不在范围内**。
+
+---
+
+## 4. 链接验证 probe
+
+`misc.py` `AudioLinkTester.test`：
+
+1. `HEAD url`（跟随重定向）→ 2xx 时依次用 URL 扩展名 / Content-Disposition / Content-Type 推断格式，`Content-Length` 为大小。
+   ⚠️ 实测 `ws.stream.qqmusic.qq.com` 对 `.flac` 也返回 `Content-Type: audio/x-ogg`，**必须 URL 扩展名优先**。
+2. 推断失败 → `GET url`（stream）读前 8KB，按文件头嗅探（`fLaC`、`ID3`/`\xFF\xFB`、`OggS`、`ftyp` 等）。
+3. 非 2xx 或推断不出音频格式 → 无效。
+
+过滤规则（Python 版）：`file_size_bytes * 8 < 320000 * duration_s` 视为低质丢弃。
+
+---
+
+## 5. 歌词
+
+`GET https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg`
+
+- params：`songmid={mid}&g_tk=5381&loginUin=0&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8&platform=yqq`
+- header：`Referer: https://y.qq.com/portal/player.html`
+- 响应 `lyric` 字段为 base64 编码的 LRC。
+
+---
+
+## 6. 下载与后处理
+
+- 下载：流式 GET，header `Referer: http://y.qq.com` + 浏览器 UA；失败可重试一次。
+- 文件名需清理非法字符（Python 用 `pathvalidate`）。
+- 写 `.lrc` 同名文件。
+- 标签（`songinfoutils.py`）：标题、歌手、专辑、内嵌歌词（FLAC 用 `LYRICS` Vorbis comment；MP3 用 USLT）、下载封面并内嵌；已有标签默认不覆盖。
