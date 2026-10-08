@@ -128,10 +128,10 @@ enum Command {
         #[command(subcommand)]
         action: ConfigAction,
     },
-    /// 按 songmid 直接下载（非交互）
+    /// 按 songmid / songid / 歌曲链接直接下载（非交互）
     Get {
-        /// 一个或多个 songmid
-        #[arg(required = true, value_name = "MID")]
+        /// 一个或多个 songmid、数字 songid 或 QQ 音乐歌曲链接（含分享短链）
+        #[arg(required = true, value_name = "SONG")]
         mids: Vec<String>,
         #[command(flatten)]
         common: CommonArgs,
@@ -174,7 +174,8 @@ fn build_download_client() -> Result<reqwest::Client> {
 
 fn init_logging(verbose: u8) {
     let default = match verbose {
-        0 => "warn",
+        // lofty 对部分 MP3 会打出无害的 "ID3v2 tag preceded by junk data" 警告
+        0 => "warn,lofty=error",
         1 => "uta=debug",
         _ => "uta=trace,reqwest=debug",
     };
@@ -591,9 +592,15 @@ async fn cmd_album(
 async fn cmd_get(session: &Session, mids: &[String], settings: &Settings) -> Result<bool> {
     let opts = settings.opts;
     let mut seen = std::collections::HashSet::new();
-    let mids: Vec<&String> = mids.iter().filter(|m| seen.insert(m.as_str())).collect();
+    let mids: Vec<&String> = mids.iter().filter(|m| seen.insert(m.trim())).collect();
     let details: Vec<(usize, Result<Song>)> = stream::iter(mids.iter().enumerate())
-        .map(|(i, mid)| async move { (i, song_detail(session, mid).await) })
+        .map(|(i, input)| async move {
+            let detail = async {
+                let song = qq::song::resolve_ref(session, input).await?;
+                song_detail(session, &song).await
+            };
+            (i, detail.await)
+        })
         .buffer_unordered(settings.jobs)
         .collect()
         .await;
@@ -601,8 +608,11 @@ async fn cmd_get(session: &Session, mids: &[String], settings: &Settings) -> Res
     details.sort_by_key(|(i, _)| *i);
     let mut all_ok = true;
     let mut songs = Vec::new();
+    // 同一首歌可能以 mid、songid、链接等不同形式重复给出
+    let mut seen = std::collections::HashSet::new();
     for (_, d) in details {
         match d {
+            Ok(s) if !seen.insert(s.mid.clone()) => {}
             Ok(s) => songs.push(s),
             Err(e) => {
                 all_ok = false;

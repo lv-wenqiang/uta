@@ -118,6 +118,8 @@ module/method：`music.search.SearchCgiService` / `DoSearchForQQMusicMobile`
 - 缺专辑信息时补查：`music.pf_song_detail_svr` / `get_song_detail_yqq`，param `{"song_mid": mid}`，取 `songinfo.data.track_info`。
   实测 `track_info` 与 `item_song` 结构相同（mid/title/name/interval/singer/album/file），Rust 版 `get <mid>` 直接复用同一解析。
   不存在的 mid：节点 `code = 404`，`track_info` 各字段为空串/0。
+- 实测（2026-10-09）param 也可用数字 `{"song_id": 102065756}`，返回同样结构；不存在的 songid 返回 `code = 500`。
+- 歌曲链接（`get` 接受）：`/n/ryqq/songDetail/{mid}`、`/n/yqq/song/{mid}.html`、`/v8/playsong.html?songmid=…&songid=…`（同时有时优先 mid）；分享短链先跟随跳转再从最终 URL 中解析。
 
 ---
 

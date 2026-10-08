@@ -7,6 +7,7 @@ pub mod playlist;
 pub mod qimei;
 pub mod resolve;
 pub mod search;
+pub mod song;
 
 use anyhow::Result;
 use serde_json::Value;

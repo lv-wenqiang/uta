@@ -11,7 +11,7 @@
 ```bash
 uta search "十一月的萧邦"            # 搜索 → 表格 → 方向键/空格多选 → 下载
 uta search "晴天" -n 20 --lossless   # 取 20 条，只保留无损
-uta get <songmid>...                 # 按 songmid 直接下载
+uta get <songmid|songid|链接>...    # 按 songmid / songid / 歌曲链接直接下载
 uta search "夜曲" --json             # 只输出搜索结果 JSON，不交互
 uta get <mid> -o ~/Music -J 2        # 指定输出目录（默认当前目录）与下载并发（默认 4）
 uta album "十一月的萧邦"              # 搜索专辑 → 选择 → 下载到 <输出目录>/<歌手> - <专辑名>/（标签写入曲序/碟号）
