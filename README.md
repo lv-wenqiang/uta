@@ -23,6 +23,7 @@ uta playlist <歌单链接或ID>           # 下载整张歌单到 <输出目录
 uta search "田馥甄" -s netease        # 网易云音乐（-s qq|netease，netease 也可写 163，默认 qq；album / artist / playlist / get 同样适用）
 uta get 'https://music.163.com/#/song?id=1481929839' <QQ 链接>   # 链接自动识别音源，可混用
 uta search "田馥甄" -s qq,163         # 多音源合并搜索：各取 -n 条交错排列，同一首歌只保留音质更好的一份（--no-merge 全部列出）
+uta doctor [-s qq,163]               # 检查搜索、歌词和每个取链接口是否可用（第三方失效时先跑它）
 uta search "晴天" -q sq              # 限制最高音质：master|atmos|hires|sq|hq|std（默认 master，单首常达 150–200MB）
 ```
 

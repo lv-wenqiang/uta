@@ -142,6 +142,34 @@ pub struct Resolved {
     pub referer: Option<&'static str>,
 }
 
+/// 单个取链接口的检查结果（`uta doctor`）。
+#[derive(Debug)]
+pub struct ProviderCheck {
+    pub via: &'static str,
+    /// 配置文件里是否填了地址（官方接口恒为 true）
+    pub configured: bool,
+    pub result: Option<Resolved>,
+    /// 失败原因的补充说明
+    pub note: Option<String>,
+    pub elapsed: std::time::Duration,
+}
+
+/// 计时执行一个取链接口；未配置时不执行。
+pub async fn check_provider<F>(via: &'static str, configured: bool, fut: F) -> ProviderCheck
+where
+    F: std::future::Future<Output = Option<Resolved>>,
+{
+    let start = std::time::Instant::now();
+    let result = if configured { fut.await } else { None };
+    ProviderCheck {
+        via,
+        configured,
+        result,
+        note: None,
+        elapsed: start.elapsed(),
+    }
+}
+
 /// Python 版的低质过滤：`size*8 < 320000*duration` 视为低质（仅用于第三方接口）。
 pub fn below_320k(size: u64, duration_s: u64) -> bool {
     (size as u128) * 8 < 320_000u128 * duration_s as u128

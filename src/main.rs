@@ -1,4 +1,5 @@
 mod config;
+mod doctor;
 mod download;
 mod lrc;
 mod merge;
@@ -173,6 +174,18 @@ enum Command {
         yes: bool,
         #[command(flatten)]
         common: CommonArgs,
+    },
+    /// 检查各音源的搜索、歌词与每个取链接口是否可用
+    Doctor {
+        /// 要检查的音源（逗号分隔，如 -s qq,163）[默认: 与其他命令相同，即 [defaults] source，未配置为 qq]
+        #[arg(
+            short = 's',
+            long,
+            value_enum,
+            value_delimiter = ',',
+            value_name = "SOURCE"
+        )]
+        source: Vec<SourceKind>,
     },
     /// 配置文件相关
     Config {
@@ -1104,6 +1117,20 @@ async fn run(cli: Cli) -> Result<bool> {
                 yes: *yes,
             };
             cmd_artist(&sources, args, &settings).await
+        }
+        Command::Doctor { source } => {
+            // 未指定时与其他命令一致：配置的默认音源，未配置为 QQ
+            let list = if source.is_empty() {
+                defaults.source.clone().unwrap_or_default()
+            } else {
+                source.clone()
+            };
+            let mut seen = std::collections::HashSet::new();
+            let mut kinds: Vec<SourceKind> = list.into_iter().filter(|k| seen.insert(*k)).collect();
+            if kinds.is_empty() {
+                kinds.push(SourceKind::default());
+            }
+            Ok(doctor::run(&sources, &kinds).await)
         }
         Command::Config { .. } => unreachable!("已在前面处理"),
     }

@@ -7,7 +7,9 @@ use tracing::{debug, warn};
 
 use super::Session;
 use super::api::random_guid;
-use crate::model::{Level, ResolveOptions, Resolved, Song, below_320k};
+use crate::model::{
+    Level, ProviderCheck, ResolveOptions, Resolved, Song, below_320k, check_provider,
+};
 use crate::probe::{ProbeResult, probe};
 
 /// vkeys 品质档（从高到低）。
@@ -308,6 +310,26 @@ async fn via_official(session: &Session, song: &Song, max_level: Level) -> Optio
     }
     debug!(mid = %song.id, "官方接口无可用链接");
     None
+}
+
+/// 逐个检查取链接口（`uta doctor`）：第三方用付费歌 `paid`，官方用免费歌 `free`（免登录拿不到付费歌）。
+pub async fn check(session: &Session, paid: &Song, free: &Song) -> Vec<ProviderCheck> {
+    let max = Level::Master;
+    let cfg = &session.config;
+    let (vkeys, tang, official) = tokio::join!(
+        check_provider("vkeys", cfg.vkeys.enabled(), via_vkeys(session, paid, max)),
+        check_provider("tang", cfg.tang.enabled(), via_tang(session, paid, max)),
+        check_provider("官方", true, via_official(session, free, max)),
+    );
+    let mut tang = tang;
+    if tang.result.is_none()
+        && session
+            .tang_exhausted
+            .load(std::sync::atomic::Ordering::Relaxed)
+    {
+        tang.note = Some("请求过于频繁（约 1 分钟后恢复）".into());
+    }
+    vec![vkeys, tang, official]
 }
 
 /// 解析一首歌的下载直链。`lossless_only` 时 L1 拿不到无损就直接放弃。

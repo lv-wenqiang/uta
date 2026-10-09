@@ -13,7 +13,9 @@ use tracing::debug;
 
 use super::Session;
 use super::crypto::eapi_params;
-use crate::model::{Level, ResolveOptions, Resolved, Song, below_320k};
+use crate::model::{
+    Level, ProviderCheck, ResolveOptions, Resolved, Song, below_320k, check_provider,
+};
 use crate::probe::{ProbeResult, probe};
 
 const PLAYER_URL: &str = "https://interface3.music.163.com/eapi/song/enhance/player/url/v1";
@@ -320,6 +322,30 @@ async fn via_official(session: &Session, song: &Song, max_level: Level) -> Optio
     }
     let p = accept(session, song, url, false).await?;
     Some(resolved("官方", label, level, p))
+}
+
+/// 逐个检查取链接口（`uta doctor`）：第三方用付费歌 `paid`，官方用免费歌 `free`（免登录拿不到付费歌）。
+pub async fn check(session: &Session, paid: &Song, free: &Song) -> Vec<ProviderCheck> {
+    let max = Level::Master;
+    let third = futures::future::join_all(Provider::ALL.map(|p| {
+        check_provider(
+            p.name(),
+            !p.base(session).is_empty(),
+            via_provider(session, p, paid, max),
+        )
+    }));
+    let (third, official) = tokio::join!(
+        third,
+        check_provider("官方", true, via_official(session, free, max))
+    );
+    let mut out: Vec<ProviderCheck> = third;
+    for (c, p) in out.iter_mut().zip(Provider::ALL) {
+        if c.result.is_none() && session.is_broken(p) {
+            c.note = Some("上游需要验证（被风控）".into());
+        }
+    }
+    out.push(official);
+    out
 }
 
 /// 解析一首歌的下载直链。`lossless_only` 时第三方拿不到无损就直接放弃。
