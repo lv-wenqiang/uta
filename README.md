@@ -1,6 +1,6 @@
 # uta
 
-[简体中文](README.zh-CN.md)
+[简体中文](https://docs.rs/crate/uta/latest/source/README.zh-CN.md)
 
 A command-line music search / download tool written in Rust, supporting **QQ Music** and **NetEase Cloud Music**.
 It ships as a **single static executable** — no Python, ffmpeg, or other runtime required — and prefers lossless audio.
@@ -13,9 +13,9 @@ keeping only the "fast lossless" path.
 
 ## Install
 
-- **Prebuilt binaries**: download from [GitHub Releases](https://github.com/lv-wenqiang/uta/releases) —
-  Linux x86_64 (fully static musl), macOS (Apple Silicon / Intel), Windows x64.
 - **From crates.io**: `cargo install uta`
+- **Prebuilt binaries**: each release also builds Linux x86_64 (fully static musl), macOS (Apple Silicon / Intel)
+  and Windows x64 archives; they are attached to the project's GitHub Releases (the repository is currently private).
 
 Then create a config file (see [Configuration](#configuration)) — without third-party endpoints you usually won't get lossless audio.
 
@@ -82,7 +82,8 @@ Third-party endpoint URLs are **only** read from the config file and are never c
 | Tags | lofty |
 | Interaction | inquire |
 
-Protocol notes (in Chinese): [`docs/qq-protocol.md`](docs/qq-protocol.md), [`docs/netease-protocol.md`](docs/netease-protocol.md).
+Protocol notes (in Chinese): [`docs/qq-protocol.md`](https://docs.rs/crate/uta/latest/source/docs/qq-protocol.md), [`docs/netease-protocol.md`](https://docs.rs/crate/uta/latest/source/docs/netease-protocol.md).
+The full config template: [`config.example.toml`](https://docs.rs/crate/uta/latest/source/config.example.toml).
 
 ## Building
 

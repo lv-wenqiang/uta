@@ -1,6 +1,6 @@
 # uta
 
-[English](README.md)
+[English](https://crates.io/crates/uta)
 
 用 Rust 编写的音乐搜索 / 下载命令行工具，支持 **QQ 音乐**、**网易云音乐**。
 编译为**单个静态可执行文件**，无需 Python、ffmpeg 或任何运行时，优先下载无损音质。
@@ -11,9 +11,9 @@
 
 ## 安装
 
-- **预编译二进制**：从 [GitHub Releases](https://github.com/lv-wenqiang/uta/releases) 下载——
-  Linux x86_64（musl 全静态）、macOS（Apple Silicon / Intel）、Windows x64。
 - **crates.io**：`cargo install uta`
+- **预编译二进制**：每次发布还会构建 Linux x86_64（musl 全静态）、macOS（Apple Silicon / Intel）、Windows x64 的压缩包，
+  附在项目的 GitHub Releases 上（仓库目前为私有）。
 
 然后创建配置文件（见[配置](#配置)）——不配置第三方接口时通常拿不到无损。
 
@@ -79,7 +79,8 @@ Linux 上配置文件为 `~/.config/uta/config.toml`（其他系统为对应的�
 | 标签 | lofty |
 | 交互 | inquire |
 
-完整协议见 [`docs/qq-protocol.md`](docs/qq-protocol.md)、[`docs/netease-protocol.md`](docs/netease-protocol.md)。
+完整协议见 [`docs/qq-protocol.md`](https://docs.rs/crate/uta/latest/source/docs/qq-protocol.md)、[`docs/netease-protocol.md`](https://docs.rs/crate/uta/latest/source/docs/netease-protocol.md)；
+完整配置模板见 [`config.example.toml`](https://docs.rs/crate/uta/latest/source/config.example.toml)。
 
 ## 构建
 
