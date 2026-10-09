@@ -10,7 +10,12 @@ set -eu
 TARGET=x86_64-unknown-linux-musl
 cd "$(dirname "$0")/.."
 
-if ! rustup target list --installed 2>/dev/null | grep -qx "$TARGET"; then
+# 当前 rustc 没有 musl 标准库时用 rustup 安装（nix devshell 的工具链已自带）
+if [ ! -d "$(rustc --print sysroot)/lib/rustlib/$TARGET" ]; then
+  if ! command -v rustup >/dev/null 2>&1; then
+    echo "错误：当前 Rust 工具链缺少 $TARGET 标准库，且没有 rustup 可安装" >&2
+    exit 1
+  fi
   echo "安装 Rust target $TARGET …" >&2
   rustup target add "$TARGET"
 fi

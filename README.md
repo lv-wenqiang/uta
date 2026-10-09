@@ -54,6 +54,18 @@ cargo build --release
 rustls 依赖的 `ring` 含 C 代码，musl 构建需要能产出 musl 目标的 C 编译器。脚本按顺序查找
 `CC_x86_64_unknown_linux_musl` 环境变量 → `x86_64-linux-musl-gcc` / `musl-gcc`（Debian/Ubuntu：`apt install musl-tools`）→ `zig`。
 
+### NixOS / Nix
+
+仓库带 `flake.nix`（rust-overlay stable + rust-analyzer + musl target + musl gcc），配合 direnv 进入目录自动加载：
+
+```bash
+direnv allow          # 首次；或手动 nix develop
+cargo test
+scripts/build-musl.sh # devshell 已设置 CC_x86_64_unknown_linux_musl
+```
+
+工具链版本由 `flake.lock` 钉住，升级：`nix flake update rust-overlay`。
+
 ### CI 与发布
 
 - `.github/workflows/ci.yml`：推送 main / PR 时跑 `fmt --check`、`clippy -D warnings`（含 `--no-default-features`）、`cargo test`，

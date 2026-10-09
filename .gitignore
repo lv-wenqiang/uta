@@ -5,3 +5,8 @@
 *.m4a
 *.lrc
 /config.toml
+
+# nix / direnv
+.direnv/
+result
+.env.local
