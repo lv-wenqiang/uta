@@ -1,0 +1,4 @@
+# Windows 检出时也保持 LF，避免测试里的多行字面量 / 配置示例被改成 CRLF
+* text=auto eol=lf
+*.png binary
+*.jpg binary

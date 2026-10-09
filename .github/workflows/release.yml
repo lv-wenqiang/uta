@@ -1,12 +1,15 @@
 name: Release
 
 # 推送 v* 标签（如 v0.2.0）时：
-#   1. release：构建 musl 静态二进制并发布到 GitHub Releases；
-#   2. publish：发布到 crates.io（token 取自环境 `crate` 的 CRATE_TOKEN；未配置则跳过）。
-# 标签版本必须与 Cargo.toml 中的 version 一致。
+#   1. check：标签与 Cargo.toml 版本一致、clippy、测试；
+#   2. build：Linux（musl 全静态）/ macOS（arm64、x86_64）/ Windows（x64，静态 CRT）各自测试、构建、打包；
+#   3. release：把全部产物发布到 GitHub Releases；
+#   4. publish：发布到 crates.io（token 取自环境 `crate` 的 CRATE_TOKEN；未配置或该版本已存在则跳过）。
+# 手动触发（workflow_dispatch）只跑 check + build，产物在 Actions 页面下载，不发布。
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -15,11 +18,12 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  release:
+  check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - name: 检查标签与 Cargo.toml 版本一致
+        if: startsWith(github.ref, 'refs/tags/')
         run: |
           tag="${GITHUB_REF_NAME#v}"
           ver="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
@@ -30,32 +34,116 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+
+  build:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+            test: true
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            test: true
+          # 在 arm64 runner 上交叉编译，不能原生运行测试
+          - target: x86_64-apple-darwin
+            os: macos-latest
+            test: false
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            test: true
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
-          key: musl
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
-      - name: 安装 musl-tools
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: scripts/build-musl.sh
+          key: ${{ matrix.target }}
+      - name: 版本名
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then v="$GITHUB_REF_NAME"; else v="snapshot-${GITHUB_SHA::7}"; fi
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+      # Linux 的测试用 gnu 目标跑（musl 产物在下面单独构建）
+      - name: 测试
+        if: matrix.test
+        run: cargo test --locked
+      - name: 构建（Linux musl 全静态）
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update && sudo apt-get install -y musl-tools
+          scripts/build-musl.sh --locked
+      - name: 构建
+        if: matrix.os != 'ubuntu-latest'
+        env:
+          # Windows 静态链接 CRT，免装 VC++ 运行库
+          RUSTFLAGS: ${{ contains(matrix.target, 'windows') && '-C target-feature=+crt-static' || '' }}
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: 冒烟测试
+        if: matrix.test
+        run: |
+          bin=target/${{ matrix.target }}/release/uta
+          [ -f "$bin.exe" ] && bin="$bin.exe"
+          "$bin" --version
+          "$bin" --help > /dev/null
       - name: 打包
         run: |
-          name="uta-${GITHUB_REF_NAME}-x86_64-unknown-linux-musl"
+          name="uta-${VERSION}-${{ matrix.target }}"
           mkdir -p "dist/$name"
-          cp target/x86_64-unknown-linux-musl/release/uta README.md config.example.toml "dist/$name/"
-          tar -C dist -czf "dist/$name.tar.gz" "$name"
-          (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
-          echo "ASSET=dist/$name.tar.gz" >> "$GITHUB_ENV"
+          bin=target/${{ matrix.target }}/release/uta
+          [ -f "$bin.exe" ] && bin="$bin.exe"
+          cp "$bin" README.md config.example.toml "dist/$name/"
+          cd dist
+          if [[ "${{ matrix.target }}" == *windows* ]]; then
+            archive="$name.zip"
+            7z a -tzip "$archive" "$name" > /dev/null
+          else
+            archive="$name.tar.gz"
+            tar -czf "$archive" "$name"
+          fi
+          if command -v sha256sum > /dev/null; then
+            sha256sum "$archive" > "$archive.sha256"
+          else
+            shasum -a 256 "$archive" > "$archive.sha256"
+          fi
+          rm -rf "$name"
+          ls -l
+      - uses: actions/upload-artifact@v4
+        with:
+          name: uta-${{ matrix.target }}
+          path: dist/*
+          retention-days: 7
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: uta-*
+          merge-multiple: true
       - name: 发布
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" "$ASSET" "$ASSET.sha256" \
-            --title "uta $GITHUB_REF_NAME" --generate-notes
+          ls -l dist
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" --title "uta $GITHUB_REF_NAME" --generate-notes
 
   publish:
     name: 发布到 crates.io
+    if: startsWith(github.ref, 'refs/tags/')
     needs: release
     runs-on: ubuntu-latest
     environment: crate

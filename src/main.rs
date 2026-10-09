@@ -456,10 +456,17 @@ async fn download_and_report(
 }
 
 fn display_dir(p: &Path) -> String {
-    std::fs::canonicalize(p)
+    let full = std::fs::canonicalize(p)
         .unwrap_or_else(|_| p.to_path_buf())
         .display()
-        .to_string()
+        .to_string();
+    // Windows 的 canonicalize 返回 `\\?\C:\...` 形式，展示时去掉前缀
+    strip_verbatim(&full).to_string()
+}
+
+fn strip_verbatim(s: &str) -> &str {
+    s.strip_prefix(r"\\?\UNC\")
+        .map_or_else(|| s.strip_prefix(r"\\?\").unwrap_or(s), |_| s)
 }
 
 async fn cmd_search(
@@ -1242,6 +1249,14 @@ mod tests {
             [AlbumKind::Studio, AlbumKind::Ep]
         );
         assert!(filter_albums(list, &[AlbumKind::Live], None).is_empty());
+    }
+
+    #[test]
+    fn verbatim_prefix() {
+        assert_eq!(strip_verbatim(r"\\?\C:\Users\a\Music"), r"C:\Users\a\Music");
+        // UNC 路径去掉前缀后语义会变，保持原样
+        assert_eq!(strip_verbatim(r"\\?\UNC\srv\share"), r"\\?\UNC\srv\share");
+        assert_eq!(strip_verbatim("/home/a/Music"), "/home/a/Music");
     }
 
     #[test]
