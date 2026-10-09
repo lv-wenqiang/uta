@@ -7,8 +7,9 @@ use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use tracing::debug;
 
-use super::search::{Song, clean_text};
+use super::search::{clean_text, cover_url};
 use super::{Session, is_qq_host};
+use crate::model::{Song, SourceKind};
 
 const ENDPOINT: &str = "https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg";
 #[derive(Debug)]
@@ -52,8 +53,10 @@ pub fn song_from_playlist_item(item: &Value) -> Option<Song> {
     let s = |k: &str| item.get(k).and_then(Value::as_str).map(clean_text);
     let mid = s("songmid").filter(|m| !m.is_empty())?;
     let size = |k: &str| item.get(k).and_then(Value::as_u64).unwrap_or(0);
+    let album_mid = s("albummid").unwrap_or_default();
     Some(Song {
-        mid,
+        source: SourceKind::Qq,
+        id: mid,
         title: s("songname").unwrap_or_default(),
         singers: item
             .get("singer")
@@ -66,7 +69,8 @@ pub fn song_from_playlist_item(item: &Value) -> Option<Song> {
             })
             .unwrap_or_default(),
         album: s("albumname").unwrap_or_default(),
-        album_mid: s("albummid").unwrap_or_default(),
+        cover_url: cover_url(&album_mid),
+        album_id: album_mid,
         interval: item.get("interval").and_then(Value::as_u64).unwrap_or(0),
         size_flac: size("sizeflac"),
         size_320mp3: size("size320"),
@@ -92,7 +96,7 @@ pub fn parse_response(id: &str, v: &Value) -> Result<Playlist> {
     let songs: Vec<Song> = list
         .iter()
         .filter_map(song_from_playlist_item)
-        .filter(|s| seen.insert(s.mid.clone()))
+        .filter(|s| seen.insert(s.id.clone()))
         .collect();
     let name = cd
         .get("dissname")
@@ -212,7 +216,7 @@ mod tests {
         assert_eq!(p.songs.len(), 1);
         let s = &p.songs[0];
         assert_eq!(
-            (s.mid.as_str(), s.title.as_str(), s.album.as_str()),
+            (s.id.as_str(), s.title.as_str(), s.album.as_str()),
             ("0039MnYb0qxYhV", "晴天", "叶惠美")
         );
         assert_eq!(s.singers, ["周杰伦"]);
@@ -221,7 +225,7 @@ mod tests {
             (269, 55397039, 10792943)
         );
         assert_eq!(
-            s.cover_url().unwrap(),
+            s.cover_url.as_deref().unwrap(),
             "https://y.gtimg.cn/music/photo_new/T002R800x800M000000MkMni19ClKG.jpg"
         );
     }
@@ -259,7 +263,7 @@ mod net_tests {
         assert!(
             p.songs
                 .iter()
-                .all(|s| !s.mid.is_empty() && !s.title.is_empty())
+                .all(|s| !s.id.is_empty() && !s.title.is_empty())
         );
         assert!(fetch(&session, "1").await.is_err());
     }

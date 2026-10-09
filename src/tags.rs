@@ -27,7 +27,7 @@ use lofty::tag::Accessor;
 use tokio::sync::OnceCell;
 use tracing::debug;
 
-use crate::qq::search::Song;
+use crate::model::Song;
 
 /// 已下载的封面图片。
 #[derive(Debug)]
@@ -58,7 +58,7 @@ pub struct CoverCache {
 
 impl CoverCache {
     pub async fn get(&self, client: &reqwest::Client, song: &Song) -> Option<Arc<Cover>> {
-        let url = song.cover_url()?;
+        let url = song.cover_url.clone()?;
         let cell = self
             .cells
             .lock()
@@ -310,16 +310,13 @@ mod tests {
 
     fn song() -> Song {
         Song {
-            mid: "001zMQr71F1Qo8".into(),
+            id: "001zMQr71F1Qo8".into(),
             title: "珊瑚海".into(),
             singers: vec!["周杰伦".into(), "Lara梁心颐".into()],
             album: "十一月的萧邦".into(),
-            album_mid: "0024bjiL2aocxT".into(),
+            album_id: "0024bjiL2aocxT".into(),
             interval: 255,
-            size_flac: 0,
-            size_320mp3: 0,
-            size_hires: 0,
-            track: None,
+            ..Song::default()
         }
     }
 
@@ -426,7 +423,7 @@ mod tests {
 
     fn album_song(number: u32, total: u32, disc: Option<(u32, u32)>) -> Song {
         Song {
-            track: Some(crate::qq::search::Track {
+            track: Some(crate::model::Track {
                 number,
                 total,
                 disc,

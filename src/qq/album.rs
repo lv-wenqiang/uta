@@ -1,7 +1,7 @@
 //! 专辑：搜索（search_type=2）、曲目（`music.musichallAlbum.AlbumSongList` / `GetAlbumSongList`）、
 //! 详情（`music.musichallAlbum.AlbumInfoServer` / `GetAlbumDetail`）。Python 版没有专辑功能，以下均以实测为准。
 //!
-//! 曲目的 `songInfo` 与搜索 `item_song` 结构相同，直接复用 `Song::from_item`。
+//! 曲目的 `songInfo` 与搜索 `item_song` 结构相同，直接复用 `song_from_item`。
 //! 曲序不用 `index_album`：实测它是整张专辑连续编号，且会出现重复（两首都是 10），
 //! 改用曲目列表中的位置；`index_cd` 从 0 开始，只有多碟专辑才写碟号。
 
@@ -11,8 +11,9 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tracing::debug;
 
-use super::search::{PAGE_SIZE, SearchType, Song, Track, clean_text, plan_pages, search_page};
+use super::search::{PAGE_SIZE, SearchType, clean_text, plan_pages, search_page, song_from_item};
 use super::{Session, is_qq_host};
+use crate::model::{Song, Track};
 
 const SONGS_MODULE: &str = "music.musichallAlbum.AlbumSongList";
 const SONGS_METHOD: &str = "GetAlbumSongList";
@@ -179,7 +180,7 @@ fn parse_song_page(node: &Value) -> Vec<(Song, u32)> {
                 .filter_map(|x| {
                     let info = x.get("songInfo")?;
                     let cd = info.get("index_cd").and_then(Value::as_u64).unwrap_or(0) as u32;
-                    Song::from_item(info).map(|s| (s, cd))
+                    song_from_item(info).map(|s| (s, cd))
                 })
                 .collect()
         })
@@ -226,7 +227,7 @@ async fn fetch_songs(session: &Session, r: &AlbumRef) -> Result<(String, Vec<Son
         }
     }
     let mut seen = std::collections::HashSet::new();
-    all.retain(|(s, _)| seen.insert(s.mid.clone()));
+    all.retain(|(s, _)| seen.insert(s.id.clone()));
     let cds: Vec<u32> = all.iter().map(|(_, cd)| *cd).collect();
     let songs = all
         .into_iter()

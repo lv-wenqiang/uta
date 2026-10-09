@@ -3,6 +3,7 @@
 pub mod album;
 pub mod api;
 pub mod artist;
+pub mod lyric;
 pub mod playlist;
 #[cfg(feature = "qimei")]
 pub mod qimei;

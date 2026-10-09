@@ -2,56 +2,13 @@
 
 use std::time::Duration;
 
-use serde::Serialize;
 use serde_json::{Value, json};
 use tracing::{debug, warn};
 
 use super::Session;
 use super::api::random_guid;
-use super::search::Song;
+use crate::model::{Level, ResolveOptions, Resolved, Song, below_320k};
 use crate::probe::{ProbeResult, probe};
-
-/// 品质档位（`--max-quality`），按从低到高声明以便比较。
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Serialize,
-    serde::Deserialize,
-    clap::ValueEnum,
-)]
-#[serde(rename_all = "lowercase")]
-pub enum Level {
-    /// 标准：≤192k 的 ogg/mp3/m4a
-    Std,
-    /// HQ：320k 级别（OGG 320/640、MP3 320）
-    Hq,
-    /// SQ 无损（16bit FLAC）
-    Sq,
-    /// Hi-Res（24bit FLAC）
-    Hires,
-    /// 全景声 / 杜比全景声
-    Atmos,
-    /// 臻品母带
-    Master,
-}
-
-impl std::fmt::Display for Level {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Level::Std => "std",
-            Level::Hq => "hq",
-            Level::Sq => "sq",
-            Level::Hires => "hires",
-            Level::Atmos => "atmos",
-            Level::Master => "master",
-        })
-    }
-}
 
 /// vkeys 品质档（从高到低）。
 const VKEYS_QUALITIES: &[(u32, &str, Level)] = &[
@@ -84,50 +41,39 @@ pub const OFFICIAL_QUALITIES: &[(&str, &str, &str, Level)] = &[
     ("C200", ".m4a", "AAC 48k", Level::Std),
 ];
 
-/// 解析选项。
-#[derive(Debug, Clone, Copy)]
-pub struct ResolveOptions {
-    /// L1 拿不到无损就放弃
-    pub lossless_only: bool,
-    /// 不取高于此档位的音质
-    pub max_level: Level,
-}
-
 const STREAM_DOMAIN: &str = "https://isure.stream.qqmusic.qq.com/";
 /// L1 拿到这些格式时视为足够，不再走官方接口（与 Python 版一致）。
 const SUFFICIENT_EXTS: &[&str] = &["flac", "ogg"];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Source {
+/// QQ 的取链接口。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
     Vkeys,
     Tang,
     Official,
 }
 
-impl std::fmt::Display for Source {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
+impl Source {
+    fn name(self) -> &'static str {
+        match self {
             Source::Vkeys => "vkeys",
             Source::Tang => "tang",
             Source::Official => "官方",
-        })
+        }
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct Resolved {
-    pub source: Source,
-    /// 品质说明，如 "SQ无损"
-    pub quality: String,
-    pub level: Level,
-    #[serde(flatten)]
-    pub probe: ProbeResult,
-}
+/// QQ 流媒体下载要带的 Referer。
+const REFERER: &str = "http://y.qq.com";
 
-/// Python 版的低质过滤：`size*8 < 320000*duration` 视为低质（仅用于第三方接口）。
-pub fn below_320k(size: u64, duration_s: u64) -> bool {
-    (size as u128) * 8 < 320_000u128 * duration_s as u128
+fn resolved(source: Source, quality: &str, level: Level, probe: ProbeResult) -> Resolved {
+    Resolved {
+        via: source.name(),
+        quality: quality.to_string(),
+        level,
+        probe,
+        referer: Some(REFERER),
+    }
 }
 
 async fn get_json(session: &Session, url: &str, query: &[(&str, &str)]) -> Option<Value> {
@@ -162,7 +108,7 @@ async fn accept(
     }
     let p = probe(&session.client, url).await?;
     if third_party && below_320k(p.size, song.interval) {
-        debug!(mid = %song.mid, size = p.size, "低于 320kbps，丢弃");
+        debug!(mid = %song.id, size = p.size, "低于 320kbps，丢弃");
         return None;
     }
     Some(p)
@@ -172,23 +118,18 @@ async fn via_vkeys(session: &Session, song: &Song, max_level: Level) -> Option<R
     let base = session.config.vkeys.url.trim();
     for &(q, label, level) in VKEYS_QUALITIES.iter().filter(|q| q.2 <= max_level) {
         let qs = q.to_string();
-        let Some(v) = get_json(session, base, &[("mid", &song.mid), ("quality", &qs)]).await else {
+        let Some(v) = get_json(session, base, &[("mid", &song.id), ("quality", &qs)]).await else {
             continue;
         };
         // 有意差异：某档无 url 时降档继续（Python 版直接放弃该接口）
         let Some(url) = v.pointer("/data/url").and_then(Value::as_str) else {
-            debug!(mid = %song.mid, q, "vkeys 该档无 url");
+            debug!(mid = %song.id, q, "vkeys 该档无 url");
             continue;
         };
         if let Some(p) = accept(session, song, url, true).await {
-            return Some(Resolved {
-                source: Source::Vkeys,
-                quality: label.to_string(),
-                level,
-                probe: p,
-            });
+            return Some(resolved(Source::Vkeys, label, level, p));
         }
-        debug!(mid = %song.mid, q, "vkeys 链接无效");
+        debug!(mid = %song.id, q, "vkeys 链接无效");
     }
     None
 }
@@ -264,18 +205,13 @@ async fn tang_json(session: &Session, mid: &str) -> Option<Value> {
 }
 
 async fn via_tang(session: &Session, song: &Song, max_level: Level) -> Option<Resolved> {
-    let v = tang_json(session, &song.mid).await?;
+    let v = tang_json(session, &song.id).await?;
     for (label, level, url) in tang_urls(&v, max_level) {
         if let Some(p) = accept(session, song, &url, true).await {
-            return Some(Resolved {
-                source: Source::Tang,
-                quality: label.to_string(),
-                level,
-                probe: p,
-            });
+            return Some(resolved(Source::Tang, label, level, p));
         }
     }
-    debug!(mid = %song.mid, "tang 无可用链接");
+    debug!(mid = %song.id, "tang 无可用链接");
     None
 }
 
@@ -352,13 +288,13 @@ async fn via_official(session: &Session, song: &Song, max_level: Level) -> Optio
             "19",
             "music.vkey.GetVkey",
             "UrlGetVkey",
-            official_param(&song.mid, &random_guid()),
+            official_param(&song.id, &random_guid()),
         )
         .await
     {
         Ok(n) => n,
         Err(e) => {
-            debug!(mid = %song.mid, "GetVkey 失败: {e:#}");
+            debug!(mid = %song.id, "GetVkey 失败: {e:#}");
             return None;
         }
     };
@@ -367,15 +303,10 @@ async fn via_official(session: &Session, song: &Song, max_level: Level) -> Optio
         .filter(|u| u.1 <= max_level)
     {
         if let Some(p) = accept(session, song, &url, false).await {
-            return Some(Resolved {
-                source: Source::Official,
-                quality: label.to_string(),
-                level,
-                probe: p,
-            });
+            return Some(resolved(Source::Official, label, level, p));
         }
     }
-    debug!(mid = %song.mid, "官方接口无可用链接");
+    debug!(mid = %song.id, "官方接口无可用链接");
     None
 }
 
@@ -403,20 +334,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn filter_320k() {
-        // 夜曲 226s：SQ 无损 26.7MB 通过；128k mp3 3.6MB 不通过
-        assert!(!below_320k(26_691_277, 226));
-        assert!(below_320k(3_630_591, 226));
-        // 320k mp3 正好在阈值附近：9075745*8 = 72.6M >= 72.32M
-        assert!(!below_320k(9_075_745, 226));
-        // 时长未知时不过滤
-        assert!(!below_320k(1, 0));
-    }
-
-    #[test]
-    fn level_order_and_tables() {
-        assert!(Level::Master > Level::Atmos && Level::Atmos > Level::Hires);
-        assert!(Level::Hires > Level::Sq && Level::Sq > Level::Hq && Level::Hq > Level::Std);
+    fn level_tables_sorted() {
         // 各表必须按档位从高到低排列，否则"首个可用即停"会选错
         let sorted = |v: Vec<Level>| v.windows(2).all(|w| w[0] >= w[1]);
         assert!(sorted(VKEYS_QUALITIES.iter().map(|q| q.2).collect()));
@@ -525,23 +443,17 @@ mod net_tests {
         let session = Session::new(client, Config::default());
         // 免费歌曲"小星星"：无凭据也能拿到低品质
         let song = Song {
-            mid: "002MicCm2pZIuc".into(),
+            id: "002MicCm2pZIuc".into(),
             title: "小星星".into(),
-            singers: vec![],
-            album: String::new(),
-            album_mid: String::new(),
-            interval: 0,
-            size_flac: 0,
-            size_320mp3: 0,
-            size_hires: 0,
-            track: None,
+            ..Song::default()
         };
         let opts = ResolveOptions {
             lossless_only: false,
             max_level: Level::Master,
         };
         let r = resolve(&session, &song, opts).await.expect("应能解析");
-        assert_eq!(r.source, Source::Official);
+        assert_eq!(r.via, "官方");
+        assert_eq!(r.referer, Some(REFERER));
         assert!(r.probe.size > 0);
     }
 }

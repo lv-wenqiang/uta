@@ -13,9 +13,8 @@ use serde::Serialize;
 use tokio::io::{AsyncWriteExt, BufWriter};
 use tracing::{debug, warn};
 
-use crate::lyric;
-use crate::qq::resolve::Resolved;
-use crate::qq::search::Song;
+use crate::model::{Resolved, Song};
+use crate::source::Sources;
 use crate::tags::{self, CoverCache, TagData, Written};
 
 /// 一首已解析出直链的歌。
@@ -23,19 +22,13 @@ use crate::tags::{self, CoverCache, TagData, Written};
 pub struct Item {
     #[serde(flatten)]
     pub song: Song,
-    pub cover_url: Option<String>,
     #[serde(flatten)]
     pub resolved: Resolved,
 }
 
 impl Item {
     pub fn new(song: Song, resolved: Resolved) -> Self {
-        let cover_url = song.cover_url();
-        Self {
-            song,
-            cover_url,
-            resolved,
-        }
+        Self { song, resolved }
     }
 }
 
@@ -101,7 +94,7 @@ pub fn file_stem(song: &Song) -> String {
     sanitize_filename(&raw)
 }
 
-/// 为一批歌分配输出路径；同批内重名的追加 ` [mid]` 区分（跨次运行也稳定）。
+/// 为一批歌分配输出路径；同批内重名的追加 ` [id]` 区分（跨次运行也稳定）。
 pub fn plan_paths(items: &[Item], out_dir: &Path) -> Vec<PathBuf> {
     let mut seen = HashSet::new();
     items
@@ -110,7 +103,7 @@ pub fn plan_paths(items: &[Item], out_dir: &Path) -> Vec<PathBuf> {
             let ext = &it.resolved.probe.ext;
             let mut stem = file_stem(&it.song);
             if !seen.insert(format!("{stem}.{ext}").to_lowercase()) {
-                stem = sanitize_filename(&format!("{stem} [{}]", it.song.mid));
+                stem = sanitize_filename(&format!("{stem} [{}]", it.song.id));
                 seen.insert(format!("{stem}.{ext}").to_lowercase());
             }
             out_dir.join(format!("{stem}.{ext}"))
@@ -155,11 +148,13 @@ pub fn parse_content_range(v: &str) -> Option<(u64, u64, u64)> {
 /// 下载到 `part`，校验长度；返回 (总字节数, 续传起点)。
 ///
 /// `part` 已有内容且有 ETag 记录时发 `Range: bytes=<已有>-` + `If-Range: <ETag>` 续传：
+/// `referer` 由解析结果给出（各音源 CDN 要求不同）。
 /// 实测 QQ 流媒体 ETag 一致时返回 206，不一致时返回 200 整个文件（此时从头写），
 /// 起点等于文件大小时返回 416（清除后由调用方重试从头下载）。
 async fn fetch_to(
     client: &reqwest::Client,
     url: &str,
+    referer: Option<&str>,
     part: &Path,
     pb: &ProgressBar,
 ) -> Result<(u64, u64)> {
@@ -173,7 +168,10 @@ async fn fetch_to(
     } else {
         None
     };
-    let mut rb = client.get(url).header("Referer", "http://y.qq.com");
+    let mut rb = client.get(url);
+    if let Some(r) = referer {
+        rb = rb.header("Referer", r);
+    }
     if let Some(e) = &etag {
         rb = rb
             .header(RANGE, format!("bytes={have}-"))
@@ -272,7 +270,7 @@ async fn tag_part(
         match tags::write_file(&part, &data) {
             Ok(w) => Ok(w),
             Err(e) if tags::readable(&part) => {
-                warn!(mid = %song.mid, "写标签失败（音频完好，保留无标签文件）: {e:#}");
+                warn!(id = %song.id, "写标签失败（音频完好，保留无标签文件）: {e:#}");
                 Ok(Written::default())
             }
             Err(e) => Err(e.context("写标签后文件损坏")),
@@ -295,7 +293,7 @@ async fn write_lrc(path: &Path, text: &str) -> bool {
 
 async fn download_one(
     client: &reqwest::Client,
-    api_client: &reqwest::Client,
+    sources: &Sources,
     covers: &CoverCache,
     item: &Item,
     path: &Path,
@@ -304,10 +302,10 @@ async fn download_one(
     let lrc_path = path.with_extension("lrc");
     let lrc_exists = tokio::fs::try_exists(&lrc_path).await.unwrap_or(false);
     let fetch_lyric = || async {
-        match lyric::fetch(api_client, &item.song.mid).await {
+        match sources.lyric(&item.song).await {
             Ok(l) => l,
             Err(e) => {
-                warn!(mid = %item.song.mid, "获取歌词失败: {e:#}");
+                warn!(id = %item.song.id, "获取歌词失败: {e:#}");
                 None
             }
         }
@@ -323,10 +321,11 @@ async fn download_one(
     let audio = async {
         let mut last = None;
         for attempt in 1..=ATTEMPTS {
-            match fetch_to(client, &item.resolved.probe.url, &part, pb).await {
+            let r = &item.resolved;
+            match fetch_to(client, &r.probe.url, r.referer, &part, pb).await {
                 Ok((_, start)) => return Ok(start),
                 Err(e) => {
-                    debug!(mid = %item.song.mid, attempt, "下载失败: {e:#}");
+                    debug!(id = %item.song.id, attempt, "下载失败: {e:#}");
                     last = Some(e);
                     if attempt < ATTEMPTS {
                         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -337,8 +336,11 @@ async fn download_one(
         Err(last.expect("至少尝试一次"))
     };
     // 音频、歌词、封面并行获取（歌词即使 .lrc 已存在也要取，用于内嵌）
-    let (audio, lyric, cover) =
-        tokio::join!(audio, fetch_lyric(), covers.get(api_client, &item.song));
+    let (audio, lyric, cover) = tokio::join!(
+        audio,
+        fetch_lyric(),
+        covers.get(&sources.client, &item.song)
+    );
     // 下载失败时保留 .part 与 .etag，重新运行同一命令会从断点续传
     let resumed = match audio {
         Ok(start) => start,
@@ -392,7 +394,7 @@ fn extras(lrc: bool, tags: &Written) -> String {
 /// 并发下载一批歌，返回与输入同序的结果。
 pub async fn download_all(
     client: &reqwest::Client,
-    api_client: &reqwest::Client,
+    sources: &Sources,
     items: &[Item],
     out_dir: &Path,
     jobs: usize,
@@ -437,7 +439,7 @@ pub async fn download_all(
                 let pb = mp.insert_before(total, ProgressBar::new(0));
                 pb.set_style(bar_style.clone());
                 pb.set_message(short_name(&item.song));
-                let outcome = download_one(client, api_client, covers, item, path, &pb).await;
+                let outcome = download_one(client, sources, covers, item, path, &pb).await;
                 pb.finish_and_clear();
                 mp.remove(&pb);
                 total.inc(1);
@@ -468,21 +470,15 @@ pub async fn download_all(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Level;
     use crate::probe::ProbeResult;
-    use crate::qq::resolve::{Level, Source};
 
-    fn song(mid: &str, title: &str, singers: &[&str]) -> Song {
+    fn song(id: &str, title: &str, singers: &[&str]) -> Song {
         Song {
-            mid: mid.into(),
+            id: id.into(),
             title: title.into(),
             singers: singers.iter().map(|s| s.to_string()).collect(),
-            album: String::new(),
-            album_mid: String::new(),
-            interval: 0,
-            size_flac: 0,
-            size_320mp3: 0,
-            size_hires: 0,
-            track: None,
+            ..Song::default()
         }
     }
 
@@ -490,7 +486,7 @@ mod tests {
         Item::new(
             song(mid, title, singers),
             Resolved {
-                source: Source::Vkeys,
+                via: "vkeys",
                 quality: "SQ无损".into(),
                 level: Level::Sq,
                 probe: ProbeResult {
@@ -498,6 +494,7 @@ mod tests {
                     ext: ext.into(),
                     size: 1,
                 },
+                referer: None,
             },
         )
     }
@@ -693,7 +690,7 @@ mod tests {
         async fn fresh_download_saves_etag() {
             let (url, _) = server("\"v1\"", Mode::Normal).await;
             let (dir, part) = temp("fresh");
-            let r = fetch_to(&client(), &url, &part, &ProgressBar::hidden())
+            let r = fetch_to(&client(), &url, None, &part, &ProgressBar::hidden())
                 .await
                 .unwrap();
             assert_eq!(r, (50_000, 0));
@@ -707,10 +704,10 @@ mod tests {
             let (url, hits) = server("\"v1\"", Mode::DropFirstAfter(12_345)).await;
             let (dir, part) = temp("interrupt");
             let pb = ProgressBar::hidden();
-            assert!(fetch_to(&client(), &url, &part, &pb).await.is_err());
+            assert!(fetch_to(&client(), &url, None, &part, &pb).await.is_err());
             // 断线前收到的数据已落盘
             assert_eq!(std::fs::metadata(&part).unwrap().len(), 12_345);
-            let r = fetch_to(&client(), &url, &part, &pb).await.unwrap();
+            let r = fetch_to(&client(), &url, None, &part, &pb).await.unwrap();
             assert_eq!(r, (50_000, 12_345));
             assert_eq!(std::fs::read(&part).unwrap(), payload());
             assert_eq!(hits.load(Ordering::SeqCst), 2);
@@ -723,7 +720,7 @@ mod tests {
             let (dir, part) = temp("etag");
             std::fs::write(&part, vec![9u8; 777]).unwrap();
             std::fs::write(etag_path(&part), "\"old\"").unwrap();
-            let r = fetch_to(&client(), &url, &part, &ProgressBar::hidden())
+            let r = fetch_to(&client(), &url, None, &part, &ProgressBar::hidden())
                 .await
                 .unwrap();
             assert_eq!(r, (50_000, 0));
@@ -740,7 +737,7 @@ mod tests {
             let (url, _) = server("\"v1\"", Mode::Normal).await;
             let (dir, part) = temp("noetag");
             std::fs::write(&part, vec![9u8; 777]).unwrap();
-            let r = fetch_to(&client(), &url, &part, &ProgressBar::hidden())
+            let r = fetch_to(&client(), &url, None, &part, &ProgressBar::hidden())
                 .await
                 .unwrap();
             assert_eq!(r, (50_000, 0));
@@ -754,7 +751,7 @@ mod tests {
             let (dir, part) = temp("ignore");
             std::fs::write(&part, &payload()[..1000]).unwrap();
             std::fs::write(etag_path(&part), "\"v1\"").unwrap();
-            let r = fetch_to(&client(), &url, &part, &ProgressBar::hidden())
+            let r = fetch_to(&client(), &url, None, &part, &ProgressBar::hidden())
                 .await
                 .unwrap();
             assert_eq!(r, (50_000, 0));
@@ -769,9 +766,9 @@ mod tests {
             std::fs::write(&part, payload()).unwrap();
             std::fs::write(etag_path(&part), "\"v1\"").unwrap();
             let pb = ProgressBar::hidden();
-            assert!(fetch_to(&client(), &url, &part, &pb).await.is_err());
+            assert!(fetch_to(&client(), &url, None, &part, &pb).await.is_err());
             assert!(!part.exists() && !etag_path(&part).exists());
-            let r = fetch_to(&client(), &url, &part, &pb).await.unwrap();
+            let r = fetch_to(&client(), &url, None, &part, &pb).await.unwrap();
             assert_eq!(r, (50_000, 0));
             std::fs::remove_dir_all(dir).unwrap();
         }

@@ -4,13 +4,13 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use futures::future::try_join_all;
-use serde::Serialize;
 use serde_json::{Value, json};
 use tracing::{debug, warn};
 
 use super::Session;
 use super::api::random_searchid;
 use super::song::SongRef;
+use crate::model::{Song, SourceKind};
 
 const MODULE: &str = "music.search.SearchCgiService";
 const METHOD: &str = "DoSearchForQQMusicMobile";
@@ -19,95 +19,60 @@ pub const PAGE_SIZE: usize = 10;
 /// 接口偶发返回 code=0 但 item_song 为空，需重试。
 const EMPTY_RETRIES: usize = 3;
 
-/// 专辑内的曲序信息（只在 `album` 命令中填充，写入标签用）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct Track {
-    /// 在专辑曲目列表中的位置（从 1 开始）
-    pub number: u32,
-    pub total: u32,
-    /// (碟号, 总碟数)，只有多碟专辑才有
-    pub disc: Option<(u32, u32)>,
+/// QQ 专辑封面（800×800）；没有 albummid 时返回 None。
+pub fn cover_url(album_mid: &str) -> Option<String> {
+    (!album_mid.is_empty())
+        .then(|| format!("https://y.gtimg.cn/music/photo_new/T002R800x800M000{album_mid}.jpg"))
 }
 
-/// 搜索结果中的一首歌（仅保留下游需要的字段）。
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct Song {
-    pub mid: String,
-    pub title: String,
-    pub singers: Vec<String>,
-    pub album: String,
-    pub album_mid: String,
-    /// 时长（秒）
-    pub interval: u64,
-    /// 搜索接口给出的各品质文件大小（字节，0 表示无）
-    pub size_flac: u64,
-    pub size_320mp3: u64,
-    pub size_hires: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub track: Option<Track>,
-}
-
-impl Song {
-    pub fn singer_text(&self) -> String {
-        self.singers.join(", ")
+/// 从 item_song 单项解析（专辑曲目 `songInfo`、歌曲详情 `track_info` 结构相同）。
+pub fn song_from_item(item: &Value) -> Option<Song> {
+    let mid = item.get("mid").and_then(Value::as_str)?.to_string();
+    if mid.is_empty() {
+        return None;
     }
-
-    pub fn cover_url(&self) -> Option<String> {
-        (!self.album_mid.is_empty()).then(|| {
-            format!(
-                "https://y.gtimg.cn/music/photo_new/T002R800x800M000{}.jpg",
-                self.album_mid
-            )
+    let s = |v: Option<&Value>| v.and_then(Value::as_str).map(clean_text);
+    let title = s(item.get("title"))
+        .filter(|t| !t.is_empty())
+        .or_else(|| s(item.get("name")))
+        .unwrap_or_default();
+    let singers = item
+        .get("singer")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| s(x.get("name")))
+                .filter(|n| !n.is_empty())
+                .collect()
         })
-    }
-
-    /// 从 item_song 单项解析。
-    pub fn from_item(item: &Value) -> Option<Song> {
-        let mid = item.get("mid").and_then(Value::as_str)?.to_string();
-        if mid.is_empty() {
-            return None;
-        }
-        let s = |v: Option<&Value>| v.and_then(Value::as_str).map(clean_text);
-        let title = s(item.get("title"))
-            .filter(|t| !t.is_empty())
-            .or_else(|| s(item.get("name")))
-            .unwrap_or_default();
-        let singers = item
-            .get("singer")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|x| s(x.get("name")))
-                    .filter(|n| !n.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let album_v = item.get("album");
-        // highlight=1 时 album.title 带 <em> 高亮标签，优先用 album.name
-        let album = s(album_v.and_then(|a| a.get("name")))
-            .filter(|t| !t.is_empty())
-            .or_else(|| s(album_v.and_then(|a| a.get("title"))))
-            .unwrap_or_default();
-        let album_mid = s(album_v.and_then(|a| a.get("mid"))).unwrap_or_default();
-        let file = item.get("file");
-        let size = |k: &str| {
-            file.and_then(|f| f.get(k))
-                .and_then(Value::as_u64)
-                .unwrap_or(0)
-        };
-        Some(Song {
-            mid,
-            title,
-            singers,
-            album,
-            album_mid,
-            interval: item.get("interval").and_then(Value::as_u64).unwrap_or(0),
-            size_flac: size("size_flac"),
-            size_320mp3: size("size_320mp3"),
-            size_hires: size("size_hires"),
-            track: None,
-        })
-    }
+        .unwrap_or_default();
+    let album_v = item.get("album");
+    // highlight=1 时 album.title 带 <em> 高亮标签，优先用 album.name
+    let album = s(album_v.and_then(|a| a.get("name")))
+        .filter(|t| !t.is_empty())
+        .or_else(|| s(album_v.and_then(|a| a.get("title"))))
+        .unwrap_or_default();
+    let album_mid = s(album_v.and_then(|a| a.get("mid"))).unwrap_or_default();
+    let file = item.get("file");
+    let size = |k: &str| {
+        file.and_then(|f| f.get(k))
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+    };
+    Some(Song {
+        source: SourceKind::Qq,
+        id: mid,
+        title,
+        singers,
+        album,
+        cover_url: cover_url(&album_mid),
+        album_id: album_mid,
+        interval: item.get("interval").and_then(Value::as_u64).unwrap_or(0),
+        size_flac: size("size_flac"),
+        size_320mp3: size("size_320mp3"),
+        size_hires: size("size_hires"),
+        track: None,
+    })
 }
 
 /// 去掉 HTML 标签（如搜索高亮的 `<em>`）并反转义常见实体。
@@ -227,8 +192,8 @@ pub async fn search(session: &Session, keyword: &str, limit: usize) -> Result<Ve
     Ok(results
         .iter()
         .flatten()
-        .filter_map(Song::from_item)
-        .filter(|s| seen.insert(s.mid.clone()))
+        .filter_map(song_from_item)
+        .filter(|s| seen.insert(s.id.clone()))
         .take(limit)
         .collect())
 }
@@ -252,7 +217,7 @@ pub async fn song_detail(session: &Session, song: &SongRef) -> Result<Song> {
         // 实测：不存在的 mid 返回 code=404
         .with_context(|| format!("查询歌曲 {song} 失败（可能不存在）"))?;
     node.pointer("/data/track_info")
-        .and_then(Song::from_item)
+        .and_then(song_from_item)
         .with_context(|| format!("歌曲 {song} 不存在"))
 }
 
@@ -285,26 +250,28 @@ mod tests {
             "album": {"mid": "0024bjiL2aocxT", "name": "十一月的萧邦", "title": "<em>十一月的萧邦</em>"},
             "file": {"media_mid": "0024jrso28p8VA", "size_flac": 26691277, "size_320mp3": 9075745, "size_hires": 0}
         });
-        let s = Song::from_item(&item).unwrap();
-        assert_eq!(s.mid, "001zMQr71F1Qo8");
+        let s = song_from_item(&item).unwrap();
+        assert_eq!(
+            (s.id.as_str(), s.source),
+            ("001zMQr71F1Qo8", SourceKind::Qq)
+        );
         assert_eq!(s.title, "夜曲");
         assert_eq!(s.singer_text(), "周杰伦, Lara梁心颐");
         assert_eq!(s.album, "十一月的萧邦");
         assert_eq!(s.interval, 226);
         assert_eq!(s.size_flac, 26691277);
         assert_eq!(
-            s.cover_url().unwrap(),
+            s.cover_url.as_deref().unwrap(),
             "https://y.gtimg.cn/music/photo_new/T002R800x800M0000024bjiL2aocxT.jpg"
         );
     }
 
     #[test]
     fn parse_item_title_fallback_and_missing_mid() {
-        let s =
-            Song::from_item(&json!({"mid": "x", "title": "", "name": "<em>晴天</em>"})).unwrap();
+        let s = song_from_item(&json!({"mid": "x", "title": "", "name": "<em>晴天</em>"})).unwrap();
         assert_eq!(s.title, "晴天");
-        assert!(s.cover_url().is_none());
-        assert!(Song::from_item(&json!({"title": "无 mid"})).is_none());
+        assert!(s.cover_url.is_none());
+        assert!(song_from_item(&json!({"title": "无 mid"})).is_none());
     }
 
     #[test]
@@ -313,10 +280,10 @@ mod tests {
             json!({"data": {"body": {"item_song": [{"mid": "a"}, {"mid": ""}, {"mid": "b"}]}}});
         let songs: Vec<Song> = parse_items(&node, SearchType::Song)
             .iter()
-            .filter_map(Song::from_item)
+            .filter_map(song_from_item)
             .collect();
         assert_eq!(
-            songs.iter().map(|s| s.mid.as_str()).collect::<Vec<_>>(),
+            songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
             ["a", "b"]
         );
         assert!(parse_items(&json!({}), SearchType::Song).is_empty());
@@ -344,7 +311,7 @@ mod net_tests {
     async fn search_real() {
         let songs = search(&session(), "十一月的萧邦", 15).await.unwrap();
         assert_eq!(songs.len(), 15);
-        let yequ = songs.iter().find(|s| s.mid == "001zMQr71F1Qo8").unwrap();
+        let yequ = songs.iter().find(|s| s.id == "001zMQr71F1Qo8").unwrap();
         assert_eq!(yequ.title, "夜曲");
         assert_eq!(yequ.album, "十一月的萧邦");
         assert!(yequ.singers.contains(&"周杰伦".to_string()));

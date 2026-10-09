@@ -1,9 +1,10 @@
 mod config;
 mod download;
-mod lyric;
+mod model;
 mod net;
 mod probe;
 mod qq;
+mod source;
 mod tags;
 
 use std::io::IsTerminal;
@@ -20,11 +21,12 @@ use tracing_subscriber::EnvFilter;
 
 use config::{Config, Defaults, expand_home};
 use download::{Item, Outcome, download_all, part_path, plan_paths};
+use model::{Level, ResolveOptions, Song, SourceKind};
 use qq::Session;
 use qq::album::{self, AlbumHit};
 use qq::artist::{self, AlbumKind, AlbumOrder, ArtistAlbum, SingerHit};
-use qq::resolve::{Level, ResolveOptions, resolve};
-use qq::search::{Song, search, song_detail};
+use qq::search::song_detail;
+use source::Sources;
 
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36";
 
@@ -250,7 +252,7 @@ fn print_table(items: &[Item]) {
             it.resolved.probe.ext.clone(),
             fmt_size(it.resolved.probe.size),
             it.resolved.quality.clone(),
-            it.resolved.source.to_string(),
+            format!("{}·{}", it.song.source.label(), it.resolved.via),
         ]);
     }
     println!("{table}");
@@ -284,7 +286,7 @@ impl CommonArgs {
 
 /// 并发解析，保持输入顺序；返回解析成功的条目。
 async fn resolve_all(
-    session: &Session,
+    sources: &Sources,
     songs: Vec<Song>,
     opts: ResolveOptions,
     jobs: usize,
@@ -293,7 +295,8 @@ async fn resolve_all(
     eprintln!("正在解析 {found} 首的直链（并发 {jobs}）…");
     let mut resolved: Vec<(usize, Item)> = stream::iter(songs.into_iter().enumerate())
         .map(|(i, song)| async move {
-            resolve(session, &song, opts)
+            sources
+                .resolve(&song, opts)
                 .await
                 .map(|r| (i, Item::new(song, r)))
         })
@@ -349,12 +352,15 @@ fn choose(items: &[Item], all_selected: bool) -> Result<Vec<usize>> {
 }
 
 /// 下载并打印汇总；有失败时返回 false。Ctrl-C 时保留未完成的 `.part`（可续传）并以 130 退出。
-async fn download_and_report(items: &[Item], settings: &Settings) -> Result<bool> {
+async fn download_and_report(
+    sources: &Sources,
+    items: &[Item],
+    settings: &Settings,
+) -> Result<bool> {
     let client = build_download_client()?;
-    let api_client = build_api_client()?;
     let download = download_all(
         &client,
-        &api_client,
+        sources,
         items,
         &settings.output,
         settings.download_jobs,
@@ -398,19 +404,19 @@ fn display_dir(p: &Path) -> String {
 }
 
 async fn cmd_search(
-    session: &Session,
+    sources: &Sources,
     keyword: &str,
     num: usize,
     json: bool,
     settings: &Settings,
 ) -> Result<bool> {
     let opts = settings.opts;
-    let songs = search(session, keyword, num).await?;
+    let songs = sources.search(SourceKind::Qq, keyword, num).await?;
     if songs.is_empty() {
         anyhow::bail!("没有搜索到“{keyword}”相关的歌曲");
     }
     eprintln!("搜索到 {} 首", songs.len());
-    let items = resolve_all(session, songs, opts, settings.jobs).await;
+    let items = resolve_all(sources, songs, opts, settings.jobs).await;
 
     if json {
         println!("{}", serde_json::to_string_pretty(&items)?);
@@ -438,7 +444,7 @@ async fn cmd_search(
         return Ok(true);
     }
     let selected: Vec<Item> = picked.into_iter().map(|i| items[i].clone()).collect();
-    download_and_report(&selected, settings).await
+    download_and_report(sources, &selected, settings).await
 }
 
 fn interactive() -> bool {
@@ -447,7 +453,7 @@ fn interactive() -> bool {
 
 /// 歌单 / 专辑共用：解析 → JSON 或表格 → 选择（默认全选）→ 下载到 `<输出目录>/<子目录>/`。
 async fn download_collection(
-    session: &Session,
+    sources: &Sources,
     mut songs: Vec<Song>,
     subdir: &str,
     num: Option<u32>,
@@ -458,7 +464,7 @@ async fn download_collection(
     if let Some(n) = num {
         songs.truncate(n as usize);
     }
-    let items = resolve_all(session, songs, settings.opts, settings.jobs).await;
+    let items = resolve_all(sources, songs, settings.opts, settings.jobs).await;
     if json {
         println!("{}", serde_json::to_string_pretty(&items)?);
         return Ok(true);
@@ -482,17 +488,18 @@ async fn download_collection(
         output: settings.output.join(download::sanitize_filename(subdir)),
         ..*settings
     };
-    download_and_report(&selected, &settings).await
+    download_and_report(sources, &selected, &settings).await
 }
 
 async fn cmd_playlist(
-    session: &Session,
+    sources: &Sources,
     input: &str,
     num: Option<u32>,
     json: bool,
     yes: bool,
     settings: &Settings,
 ) -> Result<bool> {
+    let session = &sources.qq;
     let id = qq::playlist::resolve_id(session, input).await?;
     let playlist = qq::playlist::fetch(session, &id).await?;
     let total = playlist.songs.len();
@@ -502,7 +509,7 @@ async fn cmd_playlist(
     }
     // 与 Python 版一致：歌单下载到以歌单名命名的子目录
     download_collection(
-        session,
+        sources,
         playlist.songs,
         &playlist.name,
         num,
@@ -560,7 +567,7 @@ fn choose_album(hits: &[AlbumHit]) -> Result<Option<usize>> {
 }
 
 async fn cmd_album(
-    session: &Session,
+    sources: &Sources,
     query: Option<&str>,
     mid: Option<&str>,
     num: Option<u32>,
@@ -568,6 +575,7 @@ async fn cmd_album(
     yes: bool,
     settings: &Settings,
 ) -> Result<bool> {
+    let session = &sources.qq;
     let album_ref = match (mid, query) {
         (Some(m), _) => album::parse_mid_arg(m)
             .with_context(|| format!("--mid 需要 14 位 albummid 或数字 albumID，收到：{m}"))?,
@@ -608,7 +616,7 @@ async fn cmd_album(
     let album = album::fetch(session, &album_ref).await?;
     print_album_header(&album);
     let subdir = album.dir_name();
-    download_collection(session, album.songs, &subdir, num, json, yes, settings).await
+    download_collection(sources, album.songs, &subdir, num, json, yes, settings).await
 }
 
 fn print_album_header(album: &album::Album) {
@@ -726,7 +734,8 @@ struct ArtistArgs<'a> {
     yes: bool,
 }
 
-async fn cmd_artist(session: &Session, a: ArtistArgs<'_>, settings: &Settings) -> Result<bool> {
+async fn cmd_artist(sources: &Sources, a: ArtistArgs<'_>, settings: &Settings) -> Result<bool> {
+    let session = &sources.qq;
     let (singer_mid, singer_name) = match (a.mid, a.query) {
         (Some(m), _) => (
             artist::parse_mid_arg(m)
@@ -788,7 +797,7 @@ async fn cmd_artist(session: &Session, a: ArtistArgs<'_>, settings: &Settings) -
             let album = album::fetch(session, &album::AlbumRef::Mid(hit.mid.clone())).await?;
             print_album_header(&album);
             let subdir = album.dir_name();
-            download_collection(session, album.songs, &subdir, None, false, true, settings).await
+            download_collection(sources, album.songs, &subdir, None, false, true, settings).await
         }
         .await;
         match r {
@@ -817,7 +826,8 @@ async fn cmd_artist(session: &Session, a: ArtistArgs<'_>, settings: &Settings) -
     }
 }
 
-async fn cmd_get(session: &Session, mids: &[String], settings: &Settings) -> Result<bool> {
+async fn cmd_get(sources: &Sources, mids: &[String], settings: &Settings) -> Result<bool> {
+    let session = &sources.qq;
     let opts = settings.opts;
     let mut seen = std::collections::HashSet::new();
     let mids: Vec<&String> = mids.iter().filter(|m| seen.insert(m.trim())).collect();
@@ -840,7 +850,7 @@ async fn cmd_get(session: &Session, mids: &[String], settings: &Settings) -> Res
     let mut seen = std::collections::HashSet::new();
     for (_, d) in details {
         match d {
-            Ok(s) if !seen.insert(s.mid.clone()) => {}
+            Ok(s) if !seen.insert(s.id.clone()) => {}
             Ok(s) => songs.push(s),
             Err(e) => {
                 all_ok = false;
@@ -852,7 +862,7 @@ async fn cmd_get(session: &Session, mids: &[String], settings: &Settings) -> Res
         anyhow::bail!("没有可下载的歌曲");
     }
     let wanted = songs.len();
-    let items = resolve_all(session, songs, opts, settings.jobs).await;
+    let items = resolve_all(sources, songs, opts, settings.jobs).await;
     if items.len() < wanted {
         all_ok = false;
     }
@@ -860,7 +870,7 @@ async fn cmd_get(session: &Session, mids: &[String], settings: &Settings) -> Res
         return Ok(false);
     }
     print_table(&items);
-    Ok(download_and_report(&items, settings).await? && all_ok)
+    Ok(download_and_report(sources, &items, settings).await? && all_ok)
 }
 
 fn cmd_config(action: &ConfigAction, explicit: Option<&Path>) -> Result<bool> {
@@ -919,7 +929,7 @@ async fn run(cli: Cli) -> Result<bool> {
         );
     }
     let defaults = config.defaults.clone();
-    let session = Session::new(build_api_client()?, config);
+    let sources = Sources::new(build_api_client()?, config);
     match &cli.command {
         Command::Search {
             keyword,
@@ -928,10 +938,10 @@ async fn run(cli: Cli) -> Result<bool> {
             common,
         } => {
             let settings = common.settings(&defaults)?;
-            cmd_search(&session, keyword, *num as usize, *json, &settings).await
+            cmd_search(&sources, keyword, *num as usize, *json, &settings).await
         }
         Command::Get { mids, common } => {
-            cmd_get(&session, mids, &common.settings(&defaults)?).await
+            cmd_get(&sources, mids, &common.settings(&defaults)?).await
         }
         Command::Playlist {
             playlist,
@@ -941,7 +951,7 @@ async fn run(cli: Cli) -> Result<bool> {
             common,
         } => {
             let settings = common.settings(&defaults)?;
-            cmd_playlist(&session, playlist, *num, *json, *yes, &settings).await
+            cmd_playlist(&sources, playlist, *num, *json, *yes, &settings).await
         }
         Command::Album {
             query,
@@ -953,7 +963,7 @@ async fn run(cli: Cli) -> Result<bool> {
         } => {
             let settings = common.settings(&defaults)?;
             cmd_album(
-                &session,
+                &sources,
                 query.as_deref(),
                 mid.as_deref(),
                 *num,
@@ -983,7 +993,7 @@ async fn run(cli: Cli) -> Result<bool> {
                 json: *json,
                 yes: *yes,
             };
-            cmd_artist(&session, args, &settings).await
+            cmd_artist(&sources, args, &settings).await
         }
         Command::Config { .. } => unreachable!("已在前面处理"),
     }
