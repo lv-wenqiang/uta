@@ -250,9 +250,66 @@ impl ArtistAlbum {
     }
 }
 
+/// 从歌手搜索结果中自动选出歌手：名字与关键词完全一致（忽略大小写和首尾空白）的第一个。
+pub fn exact_match<'a>(hits: &'a [SingerHit], keyword: &str) -> Option<&'a SingerHit> {
+    let k = keyword.trim().to_lowercase();
+    hits.iter().find(|h| h.name.trim().to_lowercase() == k)
+}
+
+/// 用 --mid / 链接指定歌手时没有歌手名：取专辑列表中出现最多的歌手署名（合作专辑署名不同）。
+pub fn main_singer(albums: &[ArtistAlbum]) -> Option<String> {
+    let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for a in albums.iter().filter(|a| !a.singer.is_empty()) {
+        *counts.entry(&a.singer).or_default() += 1;
+    }
+    // 次数相同按名字排序，保证结果稳定
+    counts
+        .into_iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0)))
+        .map(|(s, _)| s.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_match_picks_same_name() {
+        let hit = |id: &str, name: &str| SingerHit {
+            id: id.into(),
+            name: name.into(),
+            album_num: 0,
+            song_num: 0,
+        };
+        let hits = [hit("a", "Jay Chou Band"), hit("b", "jay chou")];
+        assert_eq!(exact_match(&hits, " Jay Chou ").unwrap().id, "b");
+        assert!(exact_match(&hits, "Jay").is_none());
+    }
+
+    #[test]
+    fn main_singer_most_common() {
+        let a = |singer: &str| ArtistAlbum {
+            id: String::new(),
+            name: String::new(),
+            singer: singer.into(),
+            album_type: String::new(),
+            kind: AlbumKind::Studio,
+            publish_date: String::new(),
+            song_num: 0,
+        };
+        let collab = "周杰伦, 言承旭, 吴建豪, 周渝民, 五月天 阿信";
+        // 两种署名各一次：按名字排序取第一个，结果稳定
+        assert_eq!(
+            main_singer(&[a("周杰伦"), a(collab)]).as_deref(),
+            Some("周杰伦")
+        );
+        assert_eq!(
+            main_singer(&[a("周杰伦"), a(collab), a(collab)]).as_deref(),
+            Some(collab)
+        );
+        assert_eq!(main_singer(&[a("")]), None);
+        assert_eq!(main_singer(&[]), None);
+    }
 
     #[test]
     fn filter_320k() {

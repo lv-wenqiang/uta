@@ -26,7 +26,6 @@ use download::{Item, Outcome, download_all, part_path, plan_paths};
 use model::{Level, ResolveOptions, Song, SourceKind};
 
 use model::{AlbumHit, AlbumKind, AlbumOrder, ArtistAlbum, SingerHit};
-use qq::artist;
 use source::Sources;
 
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36";
@@ -653,7 +652,7 @@ async fn pick_singer(
     if hits.is_empty() {
         anyhow::bail!("没有搜索到“{keyword}”相关的歌手");
     }
-    if let Some(h) = artist::exact_match(&hits, keyword) {
+    if let Some(h) = model::exact_match(&hits, keyword) {
         return Ok(Some(h.clone()));
     }
     if auto || !interactive() {
@@ -777,7 +776,7 @@ async fn cmd_artist(sources: &Sources, a: ArtistArgs<'_>, settings: &Settings) -
     };
     let all = sources.artist_albums(kind, &singer_mid, a.order).await?;
     let total = all.len();
-    let singer_name = singer_name.or_else(|| artist::main_singer(&all));
+    let singer_name = singer_name.or_else(|| model::main_singer(&all));
     let albums = filter_albums(all, a.kinds, a.num);
     if a.json {
         println!("{}", serde_json::to_string_pretty(&albums)?);

@@ -123,25 +123,6 @@ pub async fn search(session: &Session, keyword: &str, limit: usize) -> Result<Ve
         .collect())
 }
 
-/// 从搜索结果中自动选出歌手：名字与关键词完全一致（忽略大小写和首尾空白）的第一个。
-pub fn exact_match<'a>(hits: &'a [SingerHit], keyword: &str) -> Option<&'a SingerHit> {
-    let k = keyword.trim().to_lowercase();
-    hits.iter().find(|h| h.name.trim().to_lowercase() == k)
-}
-
-/// 用 --mid / 链接指定歌手时没有歌手名：取专辑列表中出现最多的歌手署名（合作专辑署名不同）。
-pub fn main_singer(albums: &[ArtistAlbum]) -> Option<String> {
-    let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-    for a in albums.iter().filter(|a| !a.singer.is_empty()) {
-        *counts.entry(&a.singer).or_default() += 1;
-    }
-    // 次数相同按名字排序，保证结果稳定
-    counts
-        .into_iter()
-        .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0)))
-        .map(|(s, _)| s.to_string())
-}
-
 /// 一页专辑列表：(专辑, total)。
 fn parse_album_page(node: &Value) -> (Vec<ArtistAlbum>, u64) {
     let albums = node
@@ -258,19 +239,6 @@ mod tests {
     }
 
     #[test]
-    fn exact_match_picks_same_name() {
-        let hit = |id: &str, name: &str| SingerHit {
-            id: id.into(),
-            name: name.into(),
-            album_num: 0,
-            song_num: 0,
-        };
-        let hits = [hit("a", "Jay Chou Band"), hit("b", "jay chou")];
-        assert_eq!(exact_match(&hits, " Jay Chou ").unwrap().id, "b");
-        assert!(exact_match(&hits, "Jay").is_none());
-    }
-
-    #[test]
     fn parse_albums() {
         // 实测字段（2026-10-09，周杰伦 GetAlbumList songNumTag=1，节选）
         let node = json!({"data": {"singerMid": "0025NhlN2yWrP4", "total": 43, "albumList": [
@@ -294,15 +262,6 @@ mod tests {
             albums[1].singer,
             "周杰伦, 言承旭, 吴建豪, 周渝民, 五月天 阿信"
         );
-        // 两张各一次：按名字排序取第一个，结果稳定
-        assert_eq!(main_singer(&albums).as_deref(), Some("周杰伦"));
-        let mut three = albums.clone();
-        three.push(albums[1].clone());
-        assert_eq!(
-            main_singer(&three).as_deref(),
-            Some("周杰伦, 言承旭, 吴建豪, 周渝民, 五月天 阿信")
-        );
-        assert_eq!(main_singer(&[]), None);
         // 不存在的歌手：code=104400 由 call 报错；data 为空列表
         let (empty, t) = parse_album_page(&json!({"data": {"albumList": [], "total": 0}}));
         assert!(empty.is_empty() && t == 0);
@@ -338,7 +297,7 @@ mod net_tests {
     async fn artist_real() {
         let s = session();
         let hits = search(&s, "周杰伦", 5).await.unwrap();
-        let jay = exact_match(&hits, "周杰伦").unwrap();
+        let jay = crate::model::exact_match(&hits, "周杰伦").unwrap();
         assert_eq!(jay.id, "0025NhlN2yWrP4");
         let list = albums(&s, &jay.id, AlbumOrder::New).await.unwrap();
         assert!(list.len() >= 43);
