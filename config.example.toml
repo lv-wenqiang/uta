@@ -11,8 +11,23 @@ url = "https://api.vkeys.cn/music/tencent/song/link"
 # 无需鉴权；vkeys 拿不到无损时的备用源（最高全景声 / SQ 无损，没有臻品母带）
 url = "https://tang.api.s01s.cn/music_open_api.php"
 
+# 网易云第三方接口：均无需鉴权，付费歌也能给出无损及以上；按 tmetu → chksz → jfjt 依次尝试。
+# 全部不配置时只有官方接口（免费歌 320k，付费歌拿不到）。
+[netease.tmetu]
+# 全部档位（含超清母带）；上游被风控时本次运行自动停用
+url = "https://music.tmetu.cn/api/"
+
+[netease.chksz]
+# 全部档位（含超清母带）
+url = "https://api.chksz.com/api/163_music"
+
+[netease.jfjt]
+# 最快；最高到高清臻音
+url = "https://dm.jfjt.cc/Song_V1"
+
 [defaults]
 # 命令行未指定时的默认值（命令行参数优先）。
+# source = "qq"               # 默认音源：qq | netease
 # output = "~/Music"          # 输出目录，默认当前目录
 # max_quality = "sq"          # master|atmos|hires|sq|hq|std，默认 master（单首常达 150–200MB）
 # jobs = 8                    # 解析并发 1..=64

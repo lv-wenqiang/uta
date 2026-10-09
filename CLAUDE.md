@@ -1,20 +1,21 @@
 # uta — 给 Claude 的项目说明
 
-用 Rust 把 musicdl 的 QQ 音乐搜索/下载链路移植成单个静态可执行文件 `uta`。
-项目名面向多音源：目前只实现 QQ 音乐（`src/qq/`），之后可能接入其他源，新音源放在各自的模块里。
+用 Rust 把 musicdl 的 QQ 音乐 / 网易云音乐搜索下载链路移植成单个静态可执行文件 `uta`。
+多音源结构：与音源无关的类型在 `model.rs`，`source.rs` 按 `SourceKind` 分发；各音源协议在自己的模块（`src/qq/`、`src/netease/`）。
+新音源：加一个模块 + `SourceKind` 变体 + `Sources` 各方法的分支，下载 / 标签 / 表格 / 交互全部复用。
 用户界面语言：中文（命令行输出、文档、回复都用中文）。
 
 ## 必读
 
 - `README.md` — 目标功能与范围
-- `docs/qq-protocol.md` — 完整协议（接口、参数、响应路径、品质表）。**实现任何网络请求前先读这里。**
+- `docs/qq-protocol.md`、`docs/netease-protocol.md` — 完整协议（接口、参数、响应路径、品质表）。**实现任何网络请求前先读这里。**
 - Python 参考实现：`/home/mofeng/play/musicdl`（只读，不要改那个仓库）。协议文档与 Python 源码冲突时，以真实请求结果为准，并更新协议文档。
 
 ## 技术约定
 
 - edition 2024，`tokio` 多线程运行时；HTTP 用 `reqwest`（`default-features = false`，启用 `rustls-tls`、`json`、`stream`、`gzip`），**禁止引入 OpenSSL**，保证 `x86_64-unknown-linux-musl` 可全静态构建。
 - CLI `clap`（derive）；交互多选 `inquire`；进度 `indicatif`；表格 `comfy-table`；标签 `lofty`；错误 `anyhow` + `thiserror`；日志 `tracing`。
-- 加密：`sha1`、`md-5`、`base64`、`rsa`、`aes` + `cbc`（仅 qimei 需要，可放 feature 后面）。
+- 加密：`sha1`、`md-5`、`base64`、`rsa`、`aes` + `cbc`（qimei，放在 `qimei` feature 后）；`aes` + `ecb` + `md-5`（网易 eapi，常驻）。
 - 模块划分建议：
   - `qq/api.rs`（comm 构造、musicu 请求）
   - `qq/search.rs`
@@ -42,6 +43,8 @@
 8. 下载请求用"连接 5s + 读取空闲 15s"代替 15s 总超时（单首可达 200MB）；目标文件已存在则跳过（Python 是另存为 `(1)`）。
 9. 例外接入 L2 的 tang 作为无损备用源（L1 中 xcvts、317ak、xingmian 均已失效，只剩 vkeys）；tang 有并发与配额限流，见协议文档。
 10. 断点续传：`.part` + `.part.etag`，`Range` + `If-Range`；下载失败与 Ctrl-C 保留 `.part`。
+11. 网易云：不用 musicdl 自带的默认 `MUSIC_U` Cookie（不做登录）；第三方只接无 key 的 tmetu / chksz / jfjt（tmetu 上游被风控时熔断），
+    不接需要 key 或动态密钥的；拿到无损及以上即停。
 
 ## 里程碑
 
@@ -50,7 +53,7 @@
 3. **M3**：交互多选 + 并发下载 + 进度条 + `.lrc`。
 4. **M4**：lofty 写标签 + 内嵌封面/歌词。
 5. **M5**：musl 静态构建、`config.toml`、错误信息打磨。
-6. 之后可选：QMCv2 解密、其他音源。（qimei、歌单下载、专辑下载、歌手专辑已做；登录 Cookie 暂不做）
+6. 之后可选：QMCv2 解密、其他音源（酷狗：免登录取链被风控，待验证）。（qimei、歌单 / 专辑 / 歌手专辑、网易云已做；登录 Cookie 暂不做）
 
 每完成一个里程碑：`cargo fmt`、`cargo clippy -- -D warnings`、`cargo test` 全过，并用真实关键词（如"十一月的萧邦"）实际跑一次再报告结果。
 

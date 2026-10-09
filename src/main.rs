@@ -1,7 +1,9 @@
 mod config;
 mod download;
+mod lrc;
 mod model;
 mod net;
+mod netease;
 mod probe;
 mod qq;
 mod source;
@@ -22,10 +24,9 @@ use tracing_subscriber::EnvFilter;
 use config::{Config, Defaults, expand_home};
 use download::{Item, Outcome, download_all, part_path, plan_paths};
 use model::{Level, ResolveOptions, Song, SourceKind};
-use qq::Session;
-use qq::album::{self, AlbumHit};
-use qq::artist::{self, AlbumKind, AlbumOrder, ArtistAlbum, SingerHit};
-use qq::search::song_detail;
+
+use model::{AlbumHit, AlbumKind, AlbumOrder, ArtistAlbum, SingerHit};
+use qq::artist;
 use source::Sources;
 
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36";
@@ -34,7 +35,7 @@ const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 #[command(
     name = "uta",
     version,
-    about = "音乐搜索 / 下载，目前支持 QQ 音乐（仅供学习研究，禁止商业用途）"
+    about = "音乐搜索 / 下载，支持 QQ 音乐、网易云音乐（仅供学习研究，禁止商业用途）"
 )]
 struct Cli {
     /// 配置文件路径（默认 ~/.config/uta/config.toml）
@@ -49,6 +50,9 @@ struct Cli {
 
 #[derive(Args, Clone)]
 struct CommonArgs {
+    /// 音源：qq | netease [默认: qq]；粘贴的链接会自动识别音源
+    #[arg(short = 's', long, value_enum)]
+    source: Option<SourceKind>,
     /// 只保留无损结果（第三方接口拿不到无损即丢弃）
     #[arg(long)]
     lossless: bool,
@@ -69,6 +73,7 @@ struct CommonArgs {
 /// 合并命令行、配置文件 `[defaults]`、内置默认值后的最终设置。
 #[derive(Debug)]
 struct Settings {
+    source: SourceKind,
     opts: ResolveOptions,
     output: PathBuf,
     jobs: usize,
@@ -90,9 +95,9 @@ enum Command {
         #[command(flatten)]
         common: CommonArgs,
     },
-    /// 下载 QQ 音乐歌单（歌单链接或数字 ID）
+    /// 下载歌单（歌单链接或数字 ID）
     Playlist {
-        /// 歌单链接或 ID，如 https://y.qq.com/n/ryqq/playlist/7039749142
+        /// 歌单链接或 ID，如 https://y.qq.com/n/ryqq/playlist/7039749142、https://music.163.com/#/playlist?id=3778678
         playlist: String,
         /// 只取前 N 首
         #[arg(short = 'n', long, value_parser = clap::value_parser!(u32).range(1..))]
@@ -106,12 +111,12 @@ enum Command {
         #[command(flatten)]
         common: CommonArgs,
     },
-    /// 下载 QQ 音乐专辑（关键词、专辑链接，或 --mid）
+    /// 下载专辑（关键词、专辑链接，或 --mid）
     Album {
         /// 专辑关键词或专辑链接（如 https://y.qq.com/n/ryqq/albumDetail/0024bjiL2aocxT）
         #[arg(required_unless_present = "mid", conflicts_with = "mid")]
         query: Option<String>,
-        /// 直接指定专辑：14 位 albummid 或数字 albumID
+        /// 直接指定专辑：QQ 为 14 位 albummid 或数字 albumID，网易为数字 id
         #[arg(long, value_name = "MID")]
         mid: Option<String>,
         /// 只取前 N 首
@@ -131,7 +136,7 @@ enum Command {
         /// 歌手名或歌手链接（如 https://y.qq.com/n/ryqq/singer/0025NhlN2yWrP4）
         #[arg(required_unless_present = "mid", conflicts_with = "mid")]
         query: Option<String>,
-        /// 直接指定歌手：14 位 singermid
+        /// 直接指定歌手：QQ 为 14 位 singermid，网易为数字 id
         #[arg(long, value_name = "MID")]
         mid: Option<String>,
         /// 只列出这些类型的专辑（可多个，逗号分隔）
@@ -163,9 +168,10 @@ enum Command {
         #[command(subcommand)]
         action: ConfigAction,
     },
-    /// 按 songmid / songid / 歌曲链接直接下载（非交互）
+    /// 按歌曲 id / 歌曲链接直接下载（非交互）
     Get {
-        /// 一个或多个 songmid、数字 songid 或 QQ 音乐歌曲链接（含分享短链）
+        /// 一个或多个歌曲 id 或链接：QQ 为 songmid / 数字 songid，网易为数字 id（需 -s netease）；
+        /// QQ / 网易链接（含分享短链）自动识别音源
         #[arg(required = true, value_name = "SONG")]
         mids: Vec<String>,
         #[command(flatten)]
@@ -273,6 +279,7 @@ impl CommonArgs {
             (None, None) => PathBuf::from("."),
         };
         Ok(Settings {
+            source: self.source.or(d.source).unwrap_or_default(),
             opts: ResolveOptions {
                 lossless_only: self.lossless,
                 max_level,
@@ -411,7 +418,7 @@ async fn cmd_search(
     settings: &Settings,
 ) -> Result<bool> {
     let opts = settings.opts;
-    let songs = sources.search(SourceKind::Qq, keyword, num).await?;
+    let songs = sources.search(settings.source, keyword, num).await?;
     if songs.is_empty() {
         anyhow::bail!("没有搜索到“{keyword}”相关的歌曲");
     }
@@ -499,25 +506,15 @@ async fn cmd_playlist(
     yes: bool,
     settings: &Settings,
 ) -> Result<bool> {
-    let session = &sources.qq;
-    let id = qq::playlist::resolve_id(session, input).await?;
-    let playlist = qq::playlist::fetch(session, &id).await?;
-    let total = playlist.songs.len();
-    eprintln!("歌单《{}》（{id}）共 {total} 首", playlist.name);
+    let kind = source::detect(input).unwrap_or(settings.source);
+    let (id, name, songs) = sources.playlist(kind, input).await?;
+    let total = songs.len();
+    eprintln!("{}歌单《{name}》（{id}）共 {total} 首", kind.label());
     if total == 0 {
         anyhow::bail!("歌单为空");
     }
     // 与 Python 版一致：歌单下载到以歌单名命名的子目录
-    download_collection(
-        sources,
-        playlist.songs,
-        &playlist.name,
-        num,
-        json,
-        yes,
-        settings,
-    )
-    .await
+    download_collection(sources, songs, &name, num, json, yes, settings).await
 }
 
 fn print_album_table(hits: &[AlbumHit]) {
@@ -525,7 +522,7 @@ fn print_album_table(hits: &[AlbumHit]) {
     table
         .load_style(UTF8_FULL_CONDENSED)
         .set_content_arrangement(ContentArrangement::Dynamic)
-        .set_header(["#", "专辑", "歌手", "曲目数", "发行日期", "mid"]);
+        .set_header(["#", "专辑", "歌手", "曲目数", "发行日期", "id"]);
     for (i, h) in hits.iter().enumerate() {
         table.add_row([
             (i + 1).to_string(),
@@ -533,7 +530,7 @@ fn print_album_table(hits: &[AlbumHit]) {
             h.singer.clone(),
             h.song_num.to_string(),
             h.publish_date.clone(),
-            h.mid.clone(),
+            h.id.clone(),
         ]);
     }
     println!("{table}");
@@ -575,14 +572,16 @@ async fn cmd_album(
     yes: bool,
     settings: &Settings,
 ) -> Result<bool> {
-    let session = &sources.qq;
-    let album_ref = match (mid, query) {
-        (Some(m), _) => album::parse_mid_arg(m)
-            .with_context(|| format!("--mid 需要 14 位 albummid 或数字 albumID，收到：{m}"))?,
-        (None, Some(q)) => match album::parse_link(q) {
-            Some(r) => r,
+    let kind = query.and_then(source::detect).unwrap_or(settings.source);
+    let key = match (mid, query) {
+        (Some(m), _) => source::parse_album(kind, m).with_context(|| match kind {
+            SourceKind::Qq => format!("--mid 需要 14 位 albummid 或数字 albumID，收到：{m}"),
+            SourceKind::Netease => format!("--mid 需要网易云数字专辑 id，收到：{m}"),
+        })?,
+        (None, Some(q)) => match source::parse_album(kind, q).filter(|_| q.contains("://")) {
+            Some(k) => k,
             None => {
-                let hits = album::search(session, q, 10).await?;
+                let hits = sources.search_albums(kind, q, 10).await?;
                 if hits.is_empty() {
                     anyhow::bail!("没有搜索到“{q}”相关的专辑");
                 }
@@ -596,7 +595,8 @@ async fn cmd_album(
                     0
                 } else if !interactive() {
                     eprintln!(
-                        "非交互环境，无法选择专辑。可用 `uta album --mid <mid>`、专辑链接，或加 -y 选第 1 个结果。"
+                        "非交互环境，无法选择专辑。可用 `uta album{} --mid <id>`、专辑链接，或加 -y 选第 1 个结果。",
+                        source_flag(kind)
                     );
                     return Ok(true);
                 } else {
@@ -608,18 +608,26 @@ async fn cmd_album(
                         }
                     }
                 };
-                album::AlbumRef::Mid(hits[idx].mid.clone())
+                source::AlbumKey::from_id(kind, &hits[idx].id)
             }
         },
         (None, None) => unreachable!("clap 保证至少有一个"),
     };
-    let album = album::fetch(session, &album_ref).await?;
+    let album = sources.album(&key).await?;
     print_album_header(&album);
     let subdir = album.dir_name();
     download_collection(sources, album.songs, &subdir, num, json, yes, settings).await
 }
 
-fn print_album_header(album: &album::Album) {
+/// 提示命令里的音源参数（默认音源 QQ 不需要写）。
+fn source_flag(kind: SourceKind) -> String {
+    match kind {
+        SourceKind::Qq => String::new(),
+        k => format!(" -s {k}"),
+    }
+}
+
+fn print_album_header(album: &model::Album) {
     let date = if album.publish_date.is_empty() {
         String::new()
     } else {
@@ -629,14 +637,19 @@ fn print_album_header(album: &album::Album) {
         "专辑《{}》 - {}（{}{date}）共 {} 首",
         album.name,
         album.singers.join(", "),
-        album.mid,
+        album.id,
         album.songs.len()
     );
 }
 
 /// 关键词搜索歌手：名字完全一致则直接用；否则交互单选，-y / --json / 非交互时取第 1 个。
-async fn pick_singer(session: &Session, keyword: &str, auto: bool) -> Result<Option<SingerHit>> {
-    let hits = artist::search(session, keyword, 10).await?;
+async fn pick_singer(
+    sources: &Sources,
+    kind: SourceKind,
+    keyword: &str,
+    auto: bool,
+) -> Result<Option<SingerHit>> {
+    let hits = sources.search_singers(kind, keyword, 10).await?;
     if hits.is_empty() {
         anyhow::bail!("没有搜索到“{keyword}”相关的歌手");
     }
@@ -667,7 +680,7 @@ fn print_artist_albums(albums: &[ArtistAlbum]) {
     table
         .load_style(UTF8_FULL_CONDENSED)
         .set_content_arrangement(ContentArrangement::Dynamic)
-        .set_header(["#", "发行日期", "类型", "专辑", "歌手", "曲目数", "mid"]);
+        .set_header(["#", "发行日期", "类型", "专辑", "歌手", "曲目数", "id"]);
     for (i, a) in albums.iter().enumerate() {
         table.add_row([
             (i + 1).to_string(),
@@ -676,7 +689,7 @@ fn print_artist_albums(albums: &[ArtistAlbum]) {
             a.name.clone(),
             a.singer.clone(),
             a.song_num.to_string(),
-            a.mid.clone(),
+            a.id.clone(),
         ]);
     }
     println!("{table}");
@@ -735,22 +748,24 @@ struct ArtistArgs<'a> {
 }
 
 async fn cmd_artist(sources: &Sources, a: ArtistArgs<'_>, settings: &Settings) -> Result<bool> {
-    let session = &sources.qq;
+    let kind = a.query.and_then(source::detect).unwrap_or(settings.source);
     let (singer_mid, singer_name) = match (a.mid, a.query) {
         (Some(m), _) => (
-            artist::parse_mid_arg(m)
-                .with_context(|| format!("--mid 需要 14 位 singermid，收到：{m}"))?,
+            source::parse_singer(kind, m).with_context(|| match kind {
+                SourceKind::Qq => format!("--mid 需要 14 位 singermid，收到：{m}"),
+                SourceKind::Netease => format!("--mid 需要网易云数字歌手 id，收到：{m}"),
+            })?,
             None,
         ),
-        (None, Some(q)) => match artist::parse_link(q) {
+        (None, Some(q)) => match source::parse_singer(kind, q).filter(|_| q.contains("://")) {
             Some(m) => (m, None),
-            None => match pick_singer(session, q, a.yes || a.json).await? {
+            None => match pick_singer(sources, kind, q, a.yes || a.json).await? {
                 Some(h) => {
                     eprintln!(
                         "歌手：{}（{}，专辑 {}，歌曲 {}）",
-                        h.name, h.mid, h.album_num, h.song_num
+                        h.name, h.id, h.album_num, h.song_num
                     );
-                    (h.mid, Some(h.name))
+                    (h.id, Some(h.name))
                 }
                 None => {
                     eprintln!("未选择歌手");
@@ -760,7 +775,7 @@ async fn cmd_artist(sources: &Sources, a: ArtistArgs<'_>, settings: &Settings) -
         },
         (None, None) => unreachable!("clap 保证至少有一个"),
     };
-    let all = artist::albums(session, &singer_mid, a.order).await?;
+    let all = sources.artist_albums(kind, &singer_mid, a.order).await?;
     let total = all.len();
     let singer_name = singer_name.or_else(|| artist::main_singer(&all));
     let albums = filter_albums(all, a.kinds, a.num);
@@ -778,7 +793,8 @@ async fn cmd_artist(sources: &Sources, a: ArtistArgs<'_>, settings: &Settings) -
         (0..albums.len()).collect()
     } else if !interactive() {
         eprintln!(
-            "非交互环境，无法选择专辑。可加 -y 下载全部（建议配合 --type / -n 缩小范围），或用 `uta album --mid <mid>` 下载单张。"
+            "非交互环境，无法选择专辑。可加 -y 下载全部（建议配合 --type / -n 缩小范围），或用 `uta album{} --mid <id>` 下载单张。",
+            source_flag(kind)
         );
         return Ok(true);
     } else {
@@ -794,7 +810,9 @@ async fn cmd_artist(sources: &Sources, a: ArtistArgs<'_>, settings: &Settings) -
         let hit = &albums[i];
         eprintln!("\n[{}/{n}] 《{}》", k + 1, hit.name);
         let r = async {
-            let album = album::fetch(session, &album::AlbumRef::Mid(hit.mid.clone())).await?;
+            let album = sources
+                .album(&source::AlbumKey::from_id(kind, &hit.id))
+                .await?;
             print_album_header(&album);
             let subdir = album.dir_name();
             download_collection(sources, album.songs, &subdir, None, false, true, settings).await
@@ -827,17 +845,22 @@ async fn cmd_artist(sources: &Sources, a: ArtistArgs<'_>, settings: &Settings) -
 }
 
 async fn cmd_get(sources: &Sources, mids: &[String], settings: &Settings) -> Result<bool> {
-    let session = &sources.qq;
     let opts = settings.opts;
     let mut seen = std::collections::HashSet::new();
     let mids: Vec<&String> = mids.iter().filter(|m| seen.insert(m.trim())).collect();
     let details: Vec<(usize, Result<Song>)> = stream::iter(mids.iter().enumerate())
         .map(|(i, input)| async move {
-            let detail = async {
-                let song = qq::song::resolve_ref(session, input).await?;
-                song_detail(session, &song).await
+            let kind = source::detect(input).unwrap_or(settings.source);
+            let r = sources.song(kind, input).await;
+            // 纯数字在 QQ 是 songid，用户想要的可能是网易云 id
+            let numeric = input.trim().bytes().all(|b| b.is_ascii_digit());
+            let r = match r {
+                Err(e) if kind == SourceKind::Qq && numeric => {
+                    Err(anyhow::anyhow!("{e:#}（网易云的歌曲 id 请加 -s netease）"))
+                }
+                r => r,
             };
-            (i, detail.await)
+            (i, r)
         })
         .buffer_unordered(settings.jobs)
         .collect()
@@ -850,7 +873,7 @@ async fn cmd_get(sources: &Sources, mids: &[String], settings: &Settings) -> Res
     let mut seen = std::collections::HashSet::new();
     for (_, d) in details {
         match d {
-            Ok(s) if !seen.insert(s.id.clone()) => {}
+            Ok(s) if !seen.insert((s.source, s.id.clone())) => {}
             Ok(s) => songs.push(s),
             Err(e) => {
                 all_ok = false;
@@ -923,7 +946,7 @@ async fn run(cli: Cli) -> Result<bool> {
         return cmd_config(action, cli.config.as_deref());
     }
     let config = Config::load(cli.config.as_deref())?;
-    if !config.vkeys.enabled() && !config.tang.enabled() {
+    if !config.vkeys.enabled() && !config.tang.enabled() && !config.netease.any_enabled() {
         eprintln!(
             "提示：未配置第三方接口（见 config.example.toml），只能使用官方接口，通常拿不到无损。"
         );
@@ -1084,7 +1107,7 @@ mod tests {
     #[test]
     fn album_filter() {
         let a = |kind: AlbumKind| ArtistAlbum {
-            mid: String::new(),
+            id: String::new(),
             name: String::new(),
             singer: String::new(),
             album_type: String::new(),
@@ -1196,7 +1219,10 @@ mod tests {
     #[test]
     fn settings_builtin_defaults() {
         let s = get_args(&[]).settings(&Defaults::default()).unwrap();
-        assert_eq!(s.opts.max_level, Level::Master);
+        assert_eq!(
+            (s.source, s.opts.max_level),
+            (SourceKind::Qq, Level::Master)
+        );
         assert!(!s.opts.lossless_only);
         assert_eq!(s.output, PathBuf::from("."));
         assert_eq!((s.jobs, s.download_jobs), (8, 4));
@@ -1205,12 +1231,18 @@ mod tests {
     #[test]
     fn settings_priority_cli_over_config() {
         let d = Defaults {
+            source: Some(SourceKind::Netease),
             output: Some("~/Music".into()),
             max_quality: Some(Level::Sq),
             jobs: Some(4),
             download_jobs: Some(2),
         };
         let s = get_args(&[]).settings(&d).unwrap();
+        assert_eq!(s.source, SourceKind::Netease);
+        assert_eq!(
+            get_args(&["-s", "qq"]).settings(&d).unwrap().source,
+            SourceKind::Qq
+        );
         assert_eq!(s.opts.max_level, Level::Sq);
         assert_eq!(s.output, dirs::home_dir().unwrap().join("Music"));
         assert_eq!((s.jobs, s.download_jobs), (4, 2));

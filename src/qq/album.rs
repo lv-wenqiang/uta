@@ -7,13 +7,12 @@
 
 use anyhow::{Context, Result, bail};
 use futures::future::try_join_all;
-use serde::Serialize;
 use serde_json::{Value, json};
 use tracing::debug;
 
 use super::search::{PAGE_SIZE, SearchType, clean_text, plan_pages, search_page, song_from_item};
 use super::{Session, is_qq_host};
-use crate::model::{Song, Track};
+use crate::model::{Album, AlbumHit, Song, tracks_for};
 
 const SONGS_MODULE: &str = "music.musichallAlbum.AlbumSongList";
 const SONGS_METHOD: &str = "GetAlbumSongList";
@@ -23,16 +22,6 @@ const DETAIL_METHOD: &str = "GetAlbumDetail";
 const SONGS_PAGE: u32 = 100;
 /// 翻页上限，防止接口异常时死循环。
 const MAX_PAGES: u32 = 50;
-
-/// 专辑搜索结果。
-#[derive(Debug, Clone, Serialize)]
-pub struct AlbumHit {
-    pub mid: String,
-    pub name: String,
-    pub singer: String,
-    pub song_num: u64,
-    pub publish_date: String,
-}
 
 impl AlbumHit {
     pub fn from_item(item: &Value) -> Option<AlbumHit> {
@@ -52,7 +41,7 @@ impl AlbumHit {
             .or_else(|| s("singer"))
             .unwrap_or_default();
         Some(AlbumHit {
-            mid,
+            id: mid,
             name: s("name").unwrap_or_default(),
             singer,
             song_num: item.get("song_num").and_then(Value::as_u64).unwrap_or(0),
@@ -116,42 +105,6 @@ pub fn parse_link(input: &str) -> Option<AlbumRef> {
     ref_from_token(token.trim_end_matches(".html").trim_end_matches(".htm"))
 }
 
-/// 按曲目列表位置生成曲序；碟号只在多碟时给出（`index_cd` 从 0 开始）。
-pub fn tracks_for(index_cds: &[u32]) -> Vec<Track> {
-    let total = index_cds.len() as u32;
-    let multi = index_cds.iter().any(|&c| c != index_cds[0]);
-    let discs = index_cds.iter().max().map_or(1, |m| m + 1);
-    index_cds
-        .iter()
-        .enumerate()
-        .map(|(i, &cd)| Track {
-            number: i as u32 + 1,
-            total,
-            disc: multi.then_some((cd + 1, discs)),
-        })
-        .collect()
-}
-
-#[derive(Debug)]
-pub struct Album {
-    pub mid: String,
-    pub name: String,
-    pub singers: Vec<String>,
-    pub publish_date: String,
-    pub songs: Vec<Song>,
-}
-
-impl Album {
-    /// 下载子目录名：`歌手 - 专辑名`。
-    pub fn dir_name(&self) -> String {
-        if self.singers.is_empty() {
-            self.name.clone()
-        } else {
-            format!("{} - {}", self.singers.join(", "), self.name)
-        }
-    }
-}
-
 /// 搜索专辑，最多 `limit` 条。
 pub async fn search(session: &Session, keyword: &str, limit: usize) -> Result<Vec<AlbumHit>> {
     let pages = plan_pages(limit, PAGE_SIZE.min(limit.max(1)));
@@ -166,7 +119,7 @@ pub async fn search(session: &Session, keyword: &str, limit: usize) -> Result<Ve
         .iter()
         .flatten()
         .filter_map(AlbumHit::from_item)
-        .filter(|a| seen.insert(a.mid.clone()))
+        .filter(|a| seen.insert(a.id.clone()))
         .take(limit)
         .collect())
 }
@@ -295,7 +248,7 @@ pub async fn fetch(session: &Session, r: &AlbumRef) -> Result<Album> {
         singers = songs[0].singers.clone();
     }
     Ok(Album {
-        mid,
+        id: mid,
         name,
         singers,
         publish_date,
@@ -388,7 +341,7 @@ mod tests {
             "publish_date": "2005-11-01", "id": 60671});
         let h = AlbumHit::from_item(&item).unwrap();
         assert_eq!(
-            (h.mid.as_str(), h.name.as_str(), h.singer.as_str()),
+            (h.id.as_str(), h.name.as_str(), h.singer.as_str()),
             ("0024bjiL2aocxT", "十一月的萧邦", "周杰伦")
         );
         assert_eq!((h.song_num, h.publish_date.as_str()), (12, "2005-11-01"));
@@ -420,7 +373,7 @@ mod tests {
     #[test]
     fn dir_name() {
         let a = Album {
-            mid: "m".into(),
+            id: "m".into(),
             name: "十一月的萧邦".into(),
             singers: vec!["周杰伦".into()],
             publish_date: String::new(),
@@ -452,7 +405,7 @@ mod net_tests {
         let hits = search(&s, "十一月的萧邦", 5).await.unwrap();
         assert!(
             hits.iter()
-                .any(|h| h.mid == "0024bjiL2aocxT" && h.singer == "周杰伦")
+                .any(|h| h.id == "0024bjiL2aocxT" && h.singer == "周杰伦")
         );
 
         let a = fetch(&s, &AlbumRef::Mid("0024bjiL2aocxT".into()))
@@ -469,7 +422,7 @@ mod net_tests {
 
         // 数字 ID 与 mid 等价
         let b = fetch(&s, &AlbumRef::Id(60671)).await.unwrap();
-        assert_eq!(b.mid, "0024bjiL2aocxT");
+        assert_eq!(b.id, "0024bjiL2aocxT");
 
         // 多碟专辑
         let c = fetch(&s, &AlbumRef::Mid("001oz4vo1MOXFk".into()))

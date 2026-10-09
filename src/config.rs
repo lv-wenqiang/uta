@@ -8,13 +8,14 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 use tracing::{debug, warn};
 
-use crate::model::Level;
+use crate::model::{Level, SourceKind};
 
 #[derive(Debug, Default, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub vkeys: VkeysConfig,
     pub tang: TangConfig,
+    pub netease: NeteaseConfig,
     pub defaults: Defaults,
     /// 已移除的 xcvts 接口（已下架）：旧配置里的这一段只提示、不报错。
     #[serde(rename = "xcvts")]
@@ -25,6 +26,8 @@ pub struct Config {
 #[derive(Debug, Default, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Defaults {
+    /// 默认音源（qq / netease），未指定为 qq
+    pub source: Option<SourceKind>,
     /// 输出目录，支持 `~/` 开头
     pub output: Option<String>,
     pub max_quality: Option<Level>,
@@ -54,6 +57,40 @@ pub struct VkeysConfig {
 pub struct TangConfig {
     /// 例：`https://tang.api.s01s.cn/music_open_api.php`；留空则不使用。
     pub url: String,
+}
+
+/// 只有地址的第三方接口。
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EndpointConfig {
+    /// 留空则不使用
+    pub url: String,
+}
+
+impl EndpointConfig {
+    pub fn enabled(&self) -> bool {
+        !self.url.trim().is_empty()
+    }
+}
+
+/// 网易云音乐的第三方接口。
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NeteaseConfig {
+    /// 例：`https://music.tmetu.cn/api/`
+    pub tmetu: EndpointConfig,
+    /// 例：`https://api.chksz.com/api/163_music`
+    pub chksz: EndpointConfig,
+    /// 例：`https://dm.jfjt.cc/Song_V1`
+    pub jfjt: EndpointConfig,
+}
+
+impl NeteaseConfig {
+    pub fn any_enabled(&self) -> bool {
+        [&self.tmetu, &self.chksz, &self.jfjt]
+            .iter()
+            .any(|e| e.enabled())
+    }
 }
 
 impl TangConfig {
@@ -132,6 +169,18 @@ mod tests {
     }
 
     #[test]
+    fn netease_and_source() {
+        let c = Config::parse(
+            "[netease.tmetu]\nurl = \"https://example.com/api/\"\n[defaults]\nsource = \"netease\"",
+        )
+        .unwrap();
+        assert!(c.netease.tmetu.enabled());
+        assert_eq!(c.defaults.source, Some(SourceKind::Netease));
+        assert!(Config::parse("[defaults]\nsource = \"kugou\"").is_err());
+        assert!(Config::parse("[netease]\nfoo = 1").is_err());
+    }
+
+    #[test]
     fn legacy_xcvts_section_is_ignored() {
         let c = Config::parse("[xcvts]\nurl = \"https://x\"\napi_key = \"k\"").unwrap();
         assert!(c.legacy_xcvts.is_some());
@@ -185,6 +234,8 @@ mod tests {
     fn example_file_parses() {
         let c = Config::parse(include_str!("../config.example.toml")).unwrap();
         assert!(c.vkeys.enabled() && c.tang.enabled());
+        let n = &c.netease;
+        assert!(n.tmetu.enabled() && n.chksz.enabled() && n.jfjt.enabled());
         assert!(c.legacy_xcvts.is_none());
     }
 

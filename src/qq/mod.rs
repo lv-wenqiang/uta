@@ -105,21 +105,7 @@ const QQ_HOSTS: &[&str] = &[
     "music.qq.com",
 ];
 
-fn host_of(url: &str) -> Option<&str> {
-    let rest = url.split_once("://")?.1;
-    let host = rest.split(['/', '?', '#']).next()?;
-    host.rsplit_once('@')
-        .map_or(host, |(_, h)| h)
-        .split(':')
-        .next()
-}
-
 /// 链接是否属于 QQ 音乐域名（含子域名）。
 pub fn is_qq_host(url: &str) -> bool {
-    host_of(url).is_some_and(|h| {
-        let h = h.to_ascii_lowercase();
-        QQ_HOSTS
-            .iter()
-            .any(|q| h == *q || h.ends_with(&format!(".{q}")))
-    })
+    crate::net::host_in(url, QQ_HOSTS)
 }

@@ -2,12 +2,12 @@
 //! （`music.musichallAlbum.AlbumListServer` / `GetAlbumList`）。Python 版没有此功能，以下均以实测为准。
 
 use anyhow::{Context, Result, bail};
-use serde::Serialize;
 use serde_json::{Value, json};
 use tracing::debug;
 
 use super::search::{SearchType, clean_text, search_page};
 use super::{Session, is_qq_host};
+use crate::model::{AlbumKind, AlbumOrder, ArtistAlbum, SingerHit};
 
 const ALBUMS_MODULE: &str = "music.musichallAlbum.AlbumListServer";
 const ALBUMS_METHOD: &str = "GetAlbumList";
@@ -15,15 +15,6 @@ const ALBUMS_METHOD: &str = "GetAlbumList";
 const ALBUMS_PAGE: u64 = 80;
 /// 翻页上限，防止接口异常时死循环（邓丽君 397 张 = 5 页）。
 const MAX_PAGES: u64 = 50;
-
-/// 歌手搜索结果。
-#[derive(Debug, Clone, Serialize)]
-pub struct SingerHit {
-    pub mid: String,
-    pub name: String,
-    pub album_num: u64,
-    pub song_num: u64,
-}
 
 impl SingerHit {
     pub fn from_item(item: &Value) -> Option<SingerHit> {
@@ -34,7 +25,7 @@ impl SingerHit {
             .to_string();
         let n = |k: &str| item.get(k).and_then(Value::as_u64).unwrap_or(0);
         Some(SingerHit {
-            mid,
+            id: mid,
             name: item
                 .get("singerName")
                 .and_then(Value::as_str)
@@ -44,20 +35,6 @@ impl SingerHit {
             song_num: n("songNum"),
         })
     }
-}
-
-/// 专辑类型（`albumType`）。实测取值：录音室专辑、EP、Single、演唱会、人声音频。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, clap::ValueEnum)]
-#[serde(rename_all = "lowercase")]
-pub enum AlbumKind {
-    /// 录音室专辑
-    Studio,
-    Ep,
-    Single,
-    /// 演唱会
-    Live,
-    /// 其他（人声音频等）
-    Other,
 }
 
 impl AlbumKind {
@@ -72,27 +49,13 @@ impl AlbumKind {
     }
 }
 
-/// 歌手专辑列表中的一张专辑。
-#[derive(Debug, Clone, Serialize)]
-pub struct ArtistAlbum {
-    pub mid: String,
-    pub name: String,
-    pub singer: String,
-    /// 接口原始类型文字
-    pub album_type: String,
-    pub kind: AlbumKind,
-    pub publish_date: String,
-    /// 曲目数（需要请求参数 `songNumTag=1`，否则为 0）
-    pub song_num: u64,
-}
-
 impl ArtistAlbum {
     pub fn from_item(item: &Value) -> Option<ArtistAlbum> {
         let s = |k: &str| item.get(k).and_then(Value::as_str).map(clean_text);
         let mid = s("albumMid").filter(|m| !m.is_empty())?;
         let album_type = s("albumType").unwrap_or_default();
         Some(ArtistAlbum {
-            mid,
+            id: mid,
             name: s("albumName").unwrap_or_default(),
             // 合作专辑以 "/" 分隔多位歌手
             singer: s("singerName").unwrap_or_default().replace('/', ", "),
@@ -102,19 +65,6 @@ impl ArtistAlbum {
             song_num: item.get("totalNum").and_then(Value::as_u64).unwrap_or(0),
         })
     }
-
-    pub fn year(&self) -> &str {
-        self.publish_date.get(..4).unwrap_or(&self.publish_date)
-    }
-}
-
-/// 专辑排序（`order` 参数）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
-pub enum AlbumOrder {
-    /// 按发行时间从新到旧
-    New,
-    /// 按热度
-    Hot,
 }
 
 impl AlbumOrder {
@@ -168,7 +118,7 @@ pub async fn search(session: &Session, keyword: &str, limit: usize) -> Result<Ve
     Ok(items
         .iter()
         .filter_map(SingerHit::from_item)
-        .filter(|s| seen.insert(s.mid.clone()))
+        .filter(|s| seen.insert(s.id.clone()))
         .take(limit)
         .collect())
 }
@@ -246,7 +196,7 @@ pub async fn albums(
         }
     }
     let mut seen = std::collections::HashSet::new();
-    all.retain(|a| seen.insert(a.mid.clone()));
+    all.retain(|a| seen.insert(a.id.clone()));
     if all.is_empty() {
         bail!("歌手 {singer_mid} 没有专辑");
     }
@@ -301,7 +251,7 @@ mod tests {
             "singerName": "周杰伦", "singerName_hilight": "<em>周杰伦</em>", "songNum": 1012});
         let h = SingerHit::from_item(&item).unwrap();
         assert_eq!(
-            (h.mid.as_str(), h.name.as_str(), h.album_num, h.song_num),
+            (h.id.as_str(), h.name.as_str(), h.album_num, h.song_num),
             ("0025NhlN2yWrP4", "周杰伦", 43, 1012)
         );
         assert!(SingerHit::from_item(&json!({"singerName": "无 mid"})).is_none());
@@ -309,14 +259,14 @@ mod tests {
 
     #[test]
     fn exact_match_picks_same_name() {
-        let hit = |mid: &str, name: &str| SingerHit {
-            mid: mid.into(),
+        let hit = |id: &str, name: &str| SingerHit {
+            id: id.into(),
             name: name.into(),
             album_num: 0,
             song_num: 0,
         };
         let hits = [hit("a", "Jay Chou Band"), hit("b", "jay chou")];
-        assert_eq!(exact_match(&hits, " Jay Chou ").unwrap().mid, "b");
+        assert_eq!(exact_match(&hits, " Jay Chou ").unwrap().id, "b");
         assert!(exact_match(&hits, "Jay").is_none());
     }
 
@@ -389,12 +339,12 @@ mod net_tests {
         let s = session();
         let hits = search(&s, "周杰伦", 5).await.unwrap();
         let jay = exact_match(&hits, "周杰伦").unwrap();
-        assert_eq!(jay.mid, "0025NhlN2yWrP4");
-        let list = albums(&s, &jay.mid, AlbumOrder::New).await.unwrap();
+        assert_eq!(jay.id, "0025NhlN2yWrP4");
+        let list = albums(&s, &jay.id, AlbumOrder::New).await.unwrap();
         assert!(list.len() >= 43);
         assert!(
             list.iter()
-                .any(|a| a.mid == "0024bjiL2aocxT" && a.song_num == 12)
+                .any(|a| a.id == "0024bjiL2aocxT" && a.song_num == 12)
         );
         // 多页（>80 张）
         let teresa = albums(&s, "000kfe022gdaAn", AlbumOrder::New).await.unwrap();

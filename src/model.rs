@@ -145,6 +145,109 @@ pub fn below_320k(size: u64, duration_s: u64) -> bool {
     (size as u128) * 8 < 320_000u128 * duration_s as u128
 }
 
+/// 专辑搜索结果。
+#[derive(Debug, Clone, Serialize)]
+pub struct AlbumHit {
+    /// 音源内的标识：QQ 为 mid，网易为数字 id
+    pub id: String,
+    pub name: String,
+    pub singer: String,
+    pub song_num: u64,
+    pub publish_date: String,
+}
+
+#[derive(Debug)]
+pub struct Album {
+    /// 音源内的标识：QQ 为 mid，网易为数字 id
+    pub id: String,
+    pub name: String,
+    pub singers: Vec<String>,
+    pub publish_date: String,
+    pub songs: Vec<Song>,
+}
+
+impl Album {
+    /// 下载子目录名：`歌手 - 专辑名`。
+    pub fn dir_name(&self) -> String {
+        if self.singers.is_empty() {
+            self.name.clone()
+        } else {
+            format!("{} - {}", self.singers.join(", "), self.name)
+        }
+    }
+}
+
+/// 按曲目列表位置生成曲序；碟号只在多碟时给出（`index_cd` 从 0 开始）。
+pub fn tracks_for(index_cds: &[u32]) -> Vec<Track> {
+    let total = index_cds.len() as u32;
+    let multi = index_cds.iter().any(|&c| c != index_cds[0]);
+    let discs = index_cds.iter().max().map_or(1, |m| m + 1);
+    index_cds
+        .iter()
+        .enumerate()
+        .map(|(i, &cd)| Track {
+            number: i as u32 + 1,
+            total,
+            disc: multi.then_some((cd + 1, discs)),
+        })
+        .collect()
+}
+
+/// 歌手搜索结果。
+#[derive(Debug, Clone, Serialize)]
+pub struct SingerHit {
+    /// 音源内的标识：QQ 为 mid，网易为数字 id
+    pub id: String,
+    pub name: String,
+    pub album_num: u64,
+    pub song_num: u64,
+}
+
+/// 专辑类型。QQ `albumType` 实测：录音室专辑、EP、Single、演唱会、人声音频；
+/// 网易 `type`/`subType` 实测：专辑/Single + 录音室版/现场版/伴奏版。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum AlbumKind {
+    /// 录音室专辑
+    Studio,
+    Ep,
+    Single,
+    /// 演唱会 / 现场版
+    Live,
+    /// 其他（人声音频、伴奏版等）
+    Other,
+}
+
+/// 歌手专辑列表中的一张专辑。
+#[derive(Debug, Clone, Serialize)]
+pub struct ArtistAlbum {
+    /// 音源内的标识：QQ 为 mid，网易为数字 id
+    pub id: String,
+    pub name: String,
+    pub singer: String,
+    /// 接口原始类型文字
+    pub album_type: String,
+    pub kind: AlbumKind,
+    pub publish_date: String,
+    /// 曲目数
+    pub song_num: u64,
+}
+
+/// 歌手专辑排序。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum AlbumOrder {
+    /// 按发行时间从新到旧
+    New,
+    /// 按热度
+    Hot,
+}
+
+impl ArtistAlbum {
+    pub fn year(&self) -> &str {
+        self.publish_date.get(..4).unwrap_or(&self.publish_date)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

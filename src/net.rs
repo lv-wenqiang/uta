@@ -48,6 +48,26 @@ pub async fn send(rb: RequestBuilder) -> reqwest::Result<Response> {
     }
 }
 
+/// URL 的主机名（去掉端口与 userinfo），不是 URL 返回 None。
+pub fn host_of(url: &str) -> Option<&str> {
+    let rest = url.split_once("://")?.1;
+    let host = rest.split(['/', '?', '#']).next()?;
+    host.rsplit_once('@')
+        .map_or(host, |(_, h)| h)
+        .split(':')
+        .next()
+}
+
+/// 链接主机是否属于 `hosts` 之一（含子域名，忽略大小写）。
+pub fn host_in(url: &str, hosts: &[&str]) -> bool {
+    host_of(url).is_some_and(|h| {
+        let h = h.to_ascii_lowercase();
+        hosts
+            .iter()
+            .any(|q| h == *q || h.ends_with(&format!(".{q}")))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
