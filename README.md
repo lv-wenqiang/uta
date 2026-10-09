@@ -1,107 +1,136 @@
 # uta
 
-用 Rust 编写的音乐搜索 / 下载命令行工具（支持 QQ 音乐、网易云音乐），编译为**单个静态可执行文件**，无需 Python、ffmpeg 或任何运行时。
+[简体中文](README.zh-CN.md)
 
-逻辑移植自 [musicdl](https://github.com/CharlesPikachu/musicdl)（本机副本：`/home/mofeng/play/musicdl`）中的 `QQMusicClient` / `NeteaseMusicClient`，只保留"快速无损"路径。
+A command-line music search / download tool written in Rust, supporting **QQ Music** and **NetEase Cloud Music**.
+It ships as a **single static executable** — no Python, ffmpeg, or other runtime required — and prefers lossless audio.
 
-> ⚠️ 仅供学习研究。原项目为 PolyForm Noncommercial 许可，本项目作为衍生作品同样**禁止商业用途**。请通过正规渠道获取付费内容。
+The logic is ported from `QQMusicClient` / `NeteaseMusicClient` in [musicdl](https://github.com/CharlesPikachu/musicdl),
+keeping only the "fast lossless" path.
 
-## 目标功能
+> ⚠️ For learning and research only. The original project is licensed under PolyForm Noncommercial 1.0.0;
+> as a derivative work, this project is likewise **not for commercial use**. Please obtain paid content through official channels.
+
+## Install
+
+- **Prebuilt binaries**: download from [GitHub Releases](https://github.com/lv-wenqiang/uta/releases) —
+  Linux x86_64 (fully static musl), macOS (Apple Silicon / Intel), Windows x64.
+- **From crates.io**: `cargo install uta`
+
+Then create a config file (see [Configuration](#configuration)) — without third-party endpoints you usually won't get lossless audio.
+
+## Usage
 
 ```bash
-uta search "十一月的萧邦"            # 搜索 → 表格 → 方向键/空格多选 → 下载
-uta search "晴天" -n 20 --lossless   # 取 20 条，只保留无损
-uta get <songmid|songid|链接>...    # 按 songmid / songid / 歌曲链接直接下载
-uta search "夜曲" --json             # 只输出搜索结果 JSON，不交互
-uta get <mid> -o ~/Music -J 2        # 指定输出目录（默认当前目录）与下载并发（默认 4）
-uta album "十一月的萧邦"              # 搜索专辑 → 选择 → 下载到 <输出目录>/<歌手> - <专辑名>/（标签写入曲序/碟号）
-uta album <专辑链接> | --mid <mid>    # 直接指定专辑；-y 跳过选择（关键词时取第 1 个专辑）
-uta artist "周杰伦"                  # 歌手 → 专辑列表（发行日期/类型/曲目数）→ 多选 → 每张下载到各自目录
-uta artist "周杰伦" -t studio,ep     # 只列录音室专辑和 EP（studio|ep|single|live|other）；--order hot 按热度
-uta artist <歌手链接> | --mid <mid>   # 直接指定歌手；--json 只输出专辑列表；-y 下载列表中全部专辑
-uta playlist <歌单链接或ID>           # 下载整张歌单到 <输出目录>/<歌单名>/（终端里默认全选，-y 跳过选择）
-uta search "田馥甄" -s netease        # 网易云音乐（-s qq|netease，netease 也可写 163，默认 qq；album / artist / playlist / get 同样适用）
-uta get 'https://music.163.com/#/song?id=1481929839' <QQ 链接>   # 链接自动识别音源，可混用
-uta search "田馥甄" -s qq,163         # 多音源合并搜索：各取 -n 条交错排列，同一首歌只保留音质更好的一份（--no-merge 全部列出）
-uta doctor [-s qq,163]               # 检查搜索、歌词和每个取链接口是否可用（第三方失效时先跑它）
-uta search "晴天" -q sq              # 限制最高音质：master|atmos|hires|sq|hq|std（默认 master，单首常达 150–200MB）
+uta search "十一月的萧邦"            # search → table → arrow keys / space to multi-select → download
+uta search "晴天" -n 20 --lossless   # take 20 results, keep lossless only
+uta search "夜曲" --json             # print search results as JSON, non-interactive
+uta search "晴天" -q sq              # cap quality: master|atmos|hires|sq|hq|std (default master, often 150–200MB per track)
+uta get <id|link>...                 # download by song id or song link (QQ songmid / songid, NetEase id)
+uta get <id> -o ~/Music -J 2         # output directory (default: current dir) and download concurrency (default 4)
+uta album "十一月的萧邦"              # search albums → pick one → download to <output>/<artist> - <album>/ (track/disc numbers tagged)
+uta album <album link> | --mid <id>  # specify the album directly; -y skips selection (first match for keywords)
+uta artist "周杰伦"                  # artist → album list (release date / type / track count) → multi-select → one folder per album
+uta artist "周杰伦" -t studio,ep     # only studio albums and EPs (studio|ep|single|live|other); --order hot sorts by popularity
+uta artist <artist link> | --mid <id> # specify the artist directly; --json prints the album list; -y downloads every listed album
+uta playlist <playlist link or id>   # download a whole playlist to <output>/<playlist name>/ (all selected by default; -y skips selection)
 ```
 
-下载产物：`<输出目录>/<歌名> - <歌手>.flac` + 同名 `.lrc`，并写入标题/歌手/专辑/歌词/封面标签。
+### Sources
 
-## 设计要点
+```bash
+uta search "田馥甄" -s netease        # NetEase Cloud Music (-s qq|netease, "163" is an alias for netease; default qq)
+uta get 'https://music.163.com/#/song?id=1481929839' <QQ link>   # links are recognized automatically and can be mixed
+uta search "田馥甄" -s qq,163         # merged search: -n results from each source, interleaved;
+                                     # the same song found on both is kept once, in the better quality (--no-merge lists all)
+uta doctor [-s qq,163]               # check search, lyrics and every download endpoint (run this first if downloads fail)
+```
 
-| 方面 | 选择 |
+`-s` works for `search`, `get`, `album`, `artist` and `playlist`; only `search` accepts multiple sources.
+
+Output: `<output>/<title> - <artist>.flac` plus a matching `.lrc`, with title / artist / album / lyrics / cover tags embedded.
+
+Downloads are resumable: after an interruption (Ctrl-C, network loss, failure) the partial file is kept as `.part`,
+and running the same command again continues from where it stopped. Exit code is 130 on Ctrl-C and 1 if any track failed.
+
+## Configuration
+
+```bash
+uta config init      # create the config file (same content as config.example.toml)
+uta config path      # show the config file path
+```
+
+The config file lives at `~/.config/uta/config.toml` on Linux (the platform config directory elsewhere), or pass `--config <path>`.
+Third-party endpoint URLs are **only** read from the config file and are never compiled into the binary.
+
+- `[vkeys]` / `[tang]`: QQ Music third-party endpoints. vkeys is the primary one; tang is a rate-limited fallback when vkeys
+  can't provide lossless. Without them only the official endpoint is used (usually no lossless).
+- `[netease.tmetu]` / `[netease.chksz]` / `[netease.jfjt]`: NetEase third-party endpoints (no keys needed). Without them only the
+  official endpoint is used, which gives 320k for free tracks and nothing for paid ones when not logged in.
+- `[defaults]`: default `source`, `output`, `max_quality`, `jobs`, `download_jobs`.
+  `source = "163"` makes NetEase the default; `source = ["qq", "163"]` makes `search` use both (other commands use the first).
+  Priority: command line > config file > built-in defaults.
+
+## Design
+
+| Aspect | Choice |
 |---|---|
-| 搜索 | QQ 官方 `musicu.fcg` `DoSearchForQQMusicMobile`；网易 `cloudsearch/pc` |
-| 取直链 | QQ：第三方（vkeys → tang）优先，官方 `GetVkey` 兜底；网易：第三方（tmetu → chksz → jfjt）优先，官方 eapi 兜底 |
-| 并发 | tokio，所有结果并行解析（Python 版同页串行，慢的根源） |
-| TLS | rustls（不依赖 OpenSSL，可 musl 全静态） |
-| 标签 | lofty |
-| 交互 | inquire MultiSelect |
-| 配置 | 第三方接口地址与 key 放 `~/.config/uta/config.toml`，**不编译进二进制** |
+| Search | QQ official `musicu.fcg` `DoSearchForQQMusicMobile`; NetEase `cloudsearch/pc` |
+| Download links | QQ: third-party (vkeys → tang) first, official `GetVkey` as fallback; NetEase: third-party (tmetu → chksz → jfjt) first, official eapi as fallback |
+| Concurrency | tokio; all results are resolved in parallel |
+| TLS | rustls (no OpenSSL, fully static musl builds) |
+| Tags | lofty |
+| Interaction | inquire |
 
-完整协议见 [`docs/qq-protocol.md`](docs/qq-protocol.md)、[`docs/netease-protocol.md`](docs/netease-protocol.md)。
+Protocol notes (in Chinese): [`docs/qq-protocol.md`](docs/qq-protocol.md), [`docs/netease-protocol.md`](docs/netease-protocol.md).
 
-## 构建
+## Building
 
 ```bash
 cargo build --release
 
-# 全静态 Linux 二进制（x86_64-unknown-linux-musl，约 6.3MB，不依赖任何动态库）
+# Fully static Linux binary (x86_64-unknown-linux-musl, no dynamic dependencies)
 ./scripts/build-musl.sh
-# 产物：target/x86_64-unknown-linux-musl/release/uta
+# output: target/x86_64-unknown-linux-musl/release/uta
 ```
 
-rustls 依赖的 `ring` 含 C 代码，musl 构建需要能产出 musl 目标的 C 编译器。脚本按顺序查找
-`CC_x86_64_unknown_linux_musl` 环境变量 → `x86_64-linux-musl-gcc` / `musl-gcc`（Debian/Ubuntu：`apt install musl-tools`）→ `zig`。
+`ring` (used by rustls) contains C code, so the musl build needs a C compiler targeting musl. The script looks for, in order:
+the `CC_x86_64_unknown_linux_musl` environment variable → `x86_64-linux-musl-gcc` / `musl-gcc`
+(Debian/Ubuntu: `apt install musl-tools`) → `zig`.
 
 ### NixOS / Nix
 
-仓库带 `flake.nix`（rust-overlay stable + rust-analyzer + musl target + musl gcc），配合 direnv 进入目录自动加载：
+The repository ships a `flake.nix` (rust-overlay stable + rust-analyzer + musl target + musl gcc); with direnv it loads automatically:
 
 ```bash
-direnv allow          # 首次；或手动 nix develop
+direnv allow          # first time; or run `nix develop` manually
 cargo test
-scripts/build-musl.sh # devshell 已设置 CC_x86_64_unknown_linux_musl
+scripts/build-musl.sh # the devshell sets CC_x86_64_unknown_linux_musl
 ```
 
-工具链版本由 `flake.lock` 钉住，升级：`nix flake update rust-overlay`。
+The toolchain version is pinned by `flake.lock`; upgrade with `nix flake update rust-overlay`.
 
-### CI 与发布
+### CI and releases
 
-- `.github/workflows/ci.yml`：推送 main / PR 时跑 `fmt --check`、`clippy -D warnings`（含 `--no-default-features`）、`cargo test`，
-  再做 musl 静态构建并上传产物（Actions 页面可下载，保留 7 天）。网络测试标了 `#[ignore]`，CI 不跑。
-- `.github/workflows/release.yml`：推送 `v*` 标签时构建 musl 二进制，打包 `uta` + `README.md` + `config.example.toml`
-  为 `uta-<tag>-x86_64-unknown-linux-musl.tar.gz`（附 `.sha256`）发布到 Releases；
-  随后发布到 crates.io（token 取自 GitHub 环境 `crate` 的 `CRATE_TOKEN`，未配置则跳过；该版本已存在时跳过）。
-  ⚠️ crates.io 上的源码公开且不可删除（只能 yank）。标签须与 `Cargo.toml` 版本一致：
+- `.github/workflows/ci.yml`: on pushes to main and PRs — `fmt --check`, `clippy -D warnings` (also with `--no-default-features`),
+  `cargo test`, `cargo package`, and a static musl build. Network tests are marked `#[ignore]` and don't run in CI.
+- `.github/workflows/release.yml`: on `v*` tags — tests and builds for Linux musl, macOS (arm64 / x86_64) and Windows x64,
+  publishes all archives (with `.sha256`) to GitHub Releases, then publishes to crates.io
+  (token from the `CRATE_TOKEN` secret of the `crate` environment). Manual runs only build, without publishing.
+  The tag must match the version in `Cargo.toml`:
 
 ```bash
-# 先把 Cargo.toml 的 version 改为 0.2.0 并提交
+# bump `version` in Cargo.toml (e.g. 0.2.0) and commit first
 git tag v0.2.0 && git push origin v0.2.0
 ```
 
-## 配置
+## Out of scope (for now)
 
-```bash
-uta config init      # 生成 ~/.config/uta/config.toml（内容同 config.example.toml）
-uta config path      # 查看配置文件路径
-```
+- Other platforms (e.g. Kugou: download links are blocked by risk control without login)
+- QMCv2 decryption of encrypted VIP formats (`.mflac` / `.mgg`)
+- Login cookies / VIP credentials
+- The slow and unstable third-party endpoints from musicdl's lower tiers
 
-- `[vkeys]` / `[tang]`：QQ 的第三方接口地址，程序不内置；不配置时只走官方接口（通常拿不到无损）。
-  vkeys 为主；tang 是 vkeys 拿不到无损时的备用源（有限流，适合偶尔补几首）。
-- `[netease.tmetu]` / `[netease.chksz]` / `[netease.jfjt]`：网易云的第三方接口（均无需 key）；
-  不配置时只有官方接口（免登录只给免费歌 320k，付费歌拿不到）。
-- `[defaults] source = "netease"`（或 `"163"`）可把默认音源改为网易云；`source = ["qq", "163"]` 让 search 默认搜两个音源（其他命令用第一个）。
-- `[defaults]`：`output`、`max_quality`、`jobs`、`download_jobs` 的默认值。优先级：命令行 > 配置文件 > 内置默认。
+## License
 
-下载支持断点续传：中断（Ctrl-C、断网、失败）后未完成的部分保留为 `.part`，重新运行同一命令会自动从断点继续；
-Ctrl-C 的退出码为 130，有歌曲失败时退出码为 1。
-
-## 不在范围内（暂不做）
-
-- 其他平台（网易云、酷狗……）
-- VIP 加密格式 `.mflac/.mgg` 的 QMCv2 解密（原项目也未实现，仅存了 ekey）
-- 登录 Cookie / VIP 凭据
-- musicdl 中 L2~L4 那批慢且不稳定的第三方接口
+[PolyForm Noncommercial 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0/) — non-commercial use only.

@@ -1,13 +1,13 @@
 # QQ 音乐协议说明（移植依据）
 
 所有内容整理自 musicdl v2.14.0 源码，并于 2026-10-08 用真实请求核对过。
-Python 参考源码（以此为准，有疑问就去读）：
+Python 参考源码（[musicdl](https://github.com/CharlesPikachu/musicdl) 仓库内路径；以此为准，有疑问就去读）：
 
-- `/home/mofeng/play/musicdl/musicdl/modules/sources/qq.py` — 客户端主流程
-- `/home/mofeng/play/musicdl/musicdl/modules/utils/qqutils.py` — 常量、签名、qimei、公共参数
-- `/home/mofeng/play/musicdl/musicdl/modules/utils/misc.py` — `AudioLinkTester`（链接验证）
-- `/home/mofeng/play/musicdl/musicdl/modules/utils/songinfoutils.py` — 歌词保存、标签写入
-- `/home/mofeng/play/musicdl/musicdl/modules/sources/base.py` — 下载流程
+- `musicdl/modules/sources/qq.py` — 客户端主流程
+- `musicdl/modules/utils/qqutils.py` — 常量、签名、qimei、公共参数
+- `musicdl/modules/utils/misc.py` — `AudioLinkTester`（链接验证）
+- `musicdl/modules/utils/songinfoutils.py` — 歌词保存、标签写入
+- `musicdl/modules/sources/base.py` — 下载流程
 
 ## 总链路
 
