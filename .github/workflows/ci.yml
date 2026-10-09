@@ -30,6 +30,8 @@ jobs:
       - run: cargo clippy --all-targets --no-default-features -- -D warnings
       # 网络测试标了 #[ignore]，CI 不跑
       - run: cargo test
+      # crate 打包检查：只用 include 列出的文件也能编译（发布到 crates.io 前的保障）
+      - run: cargo package --locked
 
   musl:
     name: musl 静态构建

@@ -2,6 +2,21 @@
 name = "uta"
 version = "0.1.0"
 edition = "2024"
+description = "音乐搜索 / 下载命令行工具（QQ 音乐、网易云音乐），无损优先，单个静态可执行文件。仅供学习研究，禁止商业用途"
+license = "PolyForm-Noncommercial-1.0.0"
+repository = "https://github.com/lv-wenqiang/uta"
+readme = "README.md"
+keywords = ["music", "downloader", "cli", "lossless", "flac"]
+categories = ["command-line-utilities", "multimedia::audio"]
+# 只打包构建所需与面向用户的文档；开发用文件（CLAUDE.md、flake、CI、脚本）不进 crate
+include = [
+    "/src/**/*.rs",
+    "/Cargo.toml",
+    "/Cargo.lock",
+    "/README.md",
+    "/config.example.toml",
+    "/docs/*.md",
+]
 
 [dependencies]
 aes = "0.8"

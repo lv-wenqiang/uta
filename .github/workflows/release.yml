@@ -1,6 +1,8 @@
 name: Release
 
-# 推送 v* 标签（如 v0.2.0）时构建 musl 静态二进制并发布到 GitHub Releases。
+# 推送 v* 标签（如 v0.2.0）时：
+#   1. release：构建 musl 静态二进制并发布到 GitHub Releases；
+#   2. publish：发布到 crates.io（token 取自环境 `crate` 的 CRATE_TOKEN；未配置则跳过）。
 # 标签版本必须与 Cargo.toml 中的 version 一致。
 on:
   push:
@@ -51,3 +53,30 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" "$ASSET" "$ASSET.sha256" \
             --title "uta $GITHUB_REF_NAME" --generate-notes
+
+  publish:
+    name: 发布到 crates.io
+    needs: release
+    runs-on: ubuntu-latest
+    environment: crate
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: 发布
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CRATE_TOKEN }}
+        run: |
+          if [ -z "$CARGO_REGISTRY_TOKEN" ]; then
+            echo "::notice::环境 crate 未配置 CRATE_TOKEN，跳过 crates.io 发布"
+            exit 0
+          fi
+          ver="${GITHUB_REF_NAME#v}"
+          # 重跑工作流时该版本可能已发布过（crates.io 不允许覆盖），跳过而不是失败
+          code="$(curl -s -o /dev/null -w '%{http_code}' -A 'uta-release (github.com/lv-wenqiang/uta)' \
+            "https://crates.io/api/v1/crates/uta/$ver")"
+          if [ "$code" = "200" ]; then
+            echo "::notice::uta $ver 已在 crates.io，跳过"
+            exit 0
+          fi
+          cargo publish --locked
