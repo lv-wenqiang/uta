@@ -177,6 +177,8 @@ mod tests {
         assert!(c.netease.tmetu.enabled());
         assert_eq!(c.defaults.source, Some(SourceKind::Netease));
         assert!(Config::parse("[defaults]\nsource = \"kugou\"").is_err());
+        let c = Config::parse("[defaults]\nsource = \"163\"").unwrap();
+        assert_eq!(c.defaults.source, Some(SourceKind::Netease));
         assert!(Config::parse("[netease]\nfoo = 1").is_err());
     }
 

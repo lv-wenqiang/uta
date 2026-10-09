@@ -50,7 +50,7 @@ struct Cli {
 
 #[derive(Args, Clone)]
 struct CommonArgs {
-    /// 音源：qq | netease [默认: qq]；粘贴的链接会自动识别音源
+    /// 音源：qq | netease（或 163）[默认: qq]；粘贴的链接会自动识别音源
     #[arg(short = 's', long, value_enum)]
     source: Option<SourceKind>,
     /// 只保留无损结果（第三方接口拿不到无损即丢弃）

@@ -13,7 +13,9 @@ pub enum SourceKind {
     /// QQ 音乐
     #[default]
     Qq,
-    /// 网易云音乐
+    /// 网易云音乐（也可写作 163）
+    #[value(alias = "163")]
+    #[serde(alias = "163")]
     Netease,
 }
 
@@ -267,6 +269,19 @@ mod tests {
     fn level_order() {
         assert!(Level::Master > Level::Atmos && Level::Atmos > Level::Hires);
         assert!(Level::Hires > Level::Sq && Level::Sq > Level::Hq && Level::Hq > Level::Std);
+    }
+
+    #[test]
+    fn source_kind_alias_163() {
+        use clap::ValueEnum;
+        assert_eq!(SourceKind::from_str("163", false), Ok(SourceKind::Netease));
+        assert_eq!(
+            SourceKind::from_str("netease", false),
+            Ok(SourceKind::Netease)
+        );
+        assert_eq!(SourceKind::from_str("qq", false), Ok(SourceKind::Qq));
+        let v: SourceKind = serde_json::from_value(serde_json::json!("163")).unwrap();
+        assert_eq!(v, SourceKind::Netease);
     }
 
     #[test]
