@@ -52,6 +52,18 @@ cargo build --release
 rustls 依赖的 `ring` 含 C 代码，musl 构建需要能产出 musl 目标的 C 编译器。脚本按顺序查找
 `CC_x86_64_unknown_linux_musl` 环境变量 → `x86_64-linux-musl-gcc` / `musl-gcc`（Debian/Ubuntu：`apt install musl-tools`）→ `zig`。
 
+### CI 与发布
+
+- `.github/workflows/ci.yml`：推送 main / PR 时跑 `fmt --check`、`clippy -D warnings`（含 `--no-default-features`）、`cargo test`，
+  再做 musl 静态构建并上传产物（Actions 页面可下载，保留 7 天）。网络测试标了 `#[ignore]`，CI 不跑。
+- `.github/workflows/release.yml`：推送 `v*` 标签时构建 musl 二进制，打包 `uta` + `README.md` + `config.example.toml`
+  为 `uta-<tag>-x86_64-unknown-linux-musl.tar.gz`（附 `.sha256`）发布到 Releases。标签须与 `Cargo.toml` 版本一致：
+
+```bash
+# 先把 Cargo.toml 的 version 改为 0.2.0 并提交
+git tag v0.2.0 && git push origin v0.2.0
+```
+
 ## 配置
 
 ```bash

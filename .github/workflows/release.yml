@@ -1,0 +1,53 @@
+name: Release
+
+# 推送 v* 标签（如 v0.2.0）时构建 musl 静态二进制并发布到 GitHub Releases。
+# 标签版本必须与 Cargo.toml 中的 version 一致。
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: 检查标签与 Cargo.toml 版本一致
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          ver="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          if [ "$tag" != "$ver" ]; then
+            echo "::error::标签 $GITHUB_REF_NAME 与 Cargo.toml 版本 $ver 不一致"
+            exit 1
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: musl
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - name: 安装 musl-tools
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: scripts/build-musl.sh
+      - name: 打包
+        run: |
+          name="uta-${GITHUB_REF_NAME}-x86_64-unknown-linux-musl"
+          mkdir -p "dist/$name"
+          cp target/x86_64-unknown-linux-musl/release/uta README.md config.example.toml "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+          echo "ASSET=dist/$name.tar.gz" >> "$GITHUB_ENV"
+      - name: 发布
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "$ASSET" "$ASSET.sha256" \
+            --title "uta $GITHUB_REF_NAME" --generate-notes
