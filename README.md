@@ -16,6 +16,9 @@ uta search "夜曲" --json             # 只输出搜索结果 JSON，不交互
 uta get <mid> -o ~/Music -J 2        # 指定输出目录（默认当前目录）与下载并发（默认 4）
 uta album "十一月的萧邦"              # 搜索专辑 → 选择 → 下载到 <输出目录>/<歌手> - <专辑名>/（标签写入曲序/碟号）
 uta album <专辑链接> | --mid <mid>    # 直接指定专辑；-y 跳过选择（关键词时取第 1 个专辑）
+uta artist "周杰伦"                  # 歌手 → 专辑列表（发行日期/类型/曲目数）→ 多选 → 每张下载到各自目录
+uta artist "周杰伦" -t studio,ep     # 只列录音室专辑和 EP（studio|ep|single|live|other）；--order hot 按热度
+uta artist <歌手链接> | --mid <mid>   # 直接指定歌手；--json 只输出专辑列表；-y 下载列表中全部专辑
 uta playlist <歌单链接或ID>           # 下载整张歌单到 <输出目录>/<歌单名>/（终端里默认全选，-y 跳过选择）
 uta search "晴天" -q sq              # 限制最高音质：master|atmos|hires|sq|hq|std（默认 master，单首常达 150–200MB）
 ```

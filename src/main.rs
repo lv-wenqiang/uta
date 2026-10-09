@@ -22,6 +22,7 @@ use config::{Config, Defaults, expand_home};
 use download::{Item, Outcome, download_all, part_path, plan_paths};
 use qq::Session;
 use qq::album::{self, AlbumHit};
+use qq::artist::{self, AlbumKind, AlbumOrder, ArtistAlbum, SingerHit};
 use qq::resolve::{Level, ResolveOptions, resolve};
 use qq::search::{Song, search, song_detail};
 
@@ -118,6 +119,38 @@ enum Command {
         #[arg(long)]
         json: bool,
         /// 不弹出选择：关键词时取第 1 个专辑，并下载全部曲目
+        #[arg(short = 'y', long)]
+        yes: bool,
+        #[command(flatten)]
+        common: CommonArgs,
+    },
+    /// 按歌手下载专辑：歌手名 / 歌手链接 / --mid → 专辑列表多选 → 逐张下载
+    Artist {
+        /// 歌手名或歌手链接（如 https://y.qq.com/n/ryqq/singer/0025NhlN2yWrP4）
+        #[arg(required_unless_present = "mid", conflicts_with = "mid")]
+        query: Option<String>,
+        /// 直接指定歌手：14 位 singermid
+        #[arg(long, value_name = "MID")]
+        mid: Option<String>,
+        /// 只列出这些类型的专辑（可多个，逗号分隔）
+        #[arg(
+            short = 't',
+            long = "type",
+            value_enum,
+            value_delimiter = ',',
+            value_name = "TYPE"
+        )]
+        kinds: Vec<AlbumKind>,
+        /// 专辑排序
+        #[arg(long, value_enum, default_value_t = AlbumOrder::New)]
+        order: AlbumOrder,
+        /// 只取前 N 张专辑（在类型过滤之后）
+        #[arg(short = 'n', long, value_parser = clap::value_parser!(u32).range(1..))]
+        num: Option<u32>,
+        /// 只输出专辑列表 JSON，不交互、不下载
+        #[arg(long)]
+        json: bool,
+        /// 不弹出选择，下载列表中的全部专辑
         #[arg(short = 'y', long)]
         yes: bool,
         #[command(flatten)]
@@ -573,6 +606,12 @@ async fn cmd_album(
         (None, None) => unreachable!("clap 保证至少有一个"),
     };
     let album = album::fetch(session, &album_ref).await?;
+    print_album_header(&album);
+    let subdir = album.dir_name();
+    download_collection(session, album.songs, &subdir, num, json, yes, settings).await
+}
+
+fn print_album_header(album: &album::Album) {
     let date = if album.publish_date.is_empty() {
         String::new()
     } else {
@@ -585,8 +624,197 @@ async fn cmd_album(
         album.mid,
         album.songs.len()
     );
-    let subdir = album.dir_name();
-    download_collection(session, album.songs, &subdir, num, json, yes, settings).await
+}
+
+/// 关键词搜索歌手：名字完全一致则直接用；否则交互单选，-y / --json / 非交互时取第 1 个。
+async fn pick_singer(session: &Session, keyword: &str, auto: bool) -> Result<Option<SingerHit>> {
+    let hits = artist::search(session, keyword, 10).await?;
+    if hits.is_empty() {
+        anyhow::bail!("没有搜索到“{keyword}”相关的歌手");
+    }
+    if let Some(h) = artist::exact_match(&hits, keyword) {
+        return Ok(Some(h.clone()));
+    }
+    if auto || !interactive() {
+        eprintln!("没有同名歌手，选择第 1 个结果：{}", hits[0].name);
+        return Ok(Some(hits[0].clone()));
+    }
+    let labels: Vec<String> = hits
+        .iter()
+        .map(|h| format!("{}（专辑 {}，歌曲 {}）", h.name, h.album_num, h.song_num))
+        .collect();
+    match Select::new("选择歌手：", labels)
+        .with_page_size(15)
+        .with_help_message("↑↓ 移动，输入可过滤，回车 确认，Esc 取消")
+        .raw_prompt()
+    {
+        Ok(o) => Ok(Some(hits[o.index].clone())),
+        Err(InquireError::OperationCanceled | InquireError::OperationInterrupted) => Ok(None),
+        Err(e) => Err(e).context("交互选择失败"),
+    }
+}
+
+fn print_artist_albums(albums: &[ArtistAlbum]) {
+    let mut table = Table::new();
+    table
+        .load_style(UTF8_FULL_CONDENSED)
+        .set_content_arrangement(ContentArrangement::Dynamic)
+        .set_header(["#", "发行日期", "类型", "专辑", "歌手", "曲目数", "mid"]);
+    for (i, a) in albums.iter().enumerate() {
+        table.add_row([
+            (i + 1).to_string(),
+            a.publish_date.clone(),
+            a.album_type.clone(),
+            a.name.clone(),
+            a.singer.clone(),
+            a.song_num.to_string(),
+            a.mid.clone(),
+        ]);
+    }
+    println!("{table}");
+}
+
+/// 多选专辑（默认不选，避免误下整个歌手）；取消返回空。
+fn choose_albums(albums: &[ArtistAlbum]) -> Result<Vec<usize>> {
+    let labels: Vec<String> = albums
+        .iter()
+        .enumerate()
+        .map(|(i, a)| {
+            format!(
+                "{:>3}. {} 《{}》 [{}，{} 首]",
+                i + 1,
+                a.year(),
+                a.name,
+                a.album_type,
+                a.song_num
+            )
+        })
+        .collect();
+    match MultiSelect::new("选择要下载的专辑：", labels)
+        .with_page_size(15)
+        .with_help_message("↑↓ 移动，空格 选择，→ 全选，← 全不选，输入可过滤，回车 确认，Esc 取消")
+        .raw_prompt()
+    {
+        Ok(opts) => Ok(opts.into_iter().map(|o| o.index).collect()),
+        Err(InquireError::OperationCanceled | InquireError::OperationInterrupted) => Ok(vec![]),
+        Err(e) => Err(e).context("交互选择失败"),
+    }
+}
+
+/// 按类型过滤（空表示不过滤）后截取前 N 张。
+fn filter_albums(
+    mut albums: Vec<ArtistAlbum>,
+    kinds: &[AlbumKind],
+    num: Option<u32>,
+) -> Vec<ArtistAlbum> {
+    if !kinds.is_empty() {
+        albums.retain(|a| kinds.contains(&a.kind));
+    }
+    if let Some(n) = num {
+        albums.truncate(n as usize);
+    }
+    albums
+}
+
+struct ArtistArgs<'a> {
+    query: Option<&'a str>,
+    mid: Option<&'a str>,
+    kinds: &'a [AlbumKind],
+    order: AlbumOrder,
+    num: Option<u32>,
+    json: bool,
+    yes: bool,
+}
+
+async fn cmd_artist(session: &Session, a: ArtistArgs<'_>, settings: &Settings) -> Result<bool> {
+    let (singer_mid, singer_name) = match (a.mid, a.query) {
+        (Some(m), _) => (
+            artist::parse_mid_arg(m)
+                .with_context(|| format!("--mid 需要 14 位 singermid，收到：{m}"))?,
+            None,
+        ),
+        (None, Some(q)) => match artist::parse_link(q) {
+            Some(m) => (m, None),
+            None => match pick_singer(session, q, a.yes || a.json).await? {
+                Some(h) => {
+                    eprintln!(
+                        "歌手：{}（{}，专辑 {}，歌曲 {}）",
+                        h.name, h.mid, h.album_num, h.song_num
+                    );
+                    (h.mid, Some(h.name))
+                }
+                None => {
+                    eprintln!("未选择歌手");
+                    return Ok(true);
+                }
+            },
+        },
+        (None, None) => unreachable!("clap 保证至少有一个"),
+    };
+    let all = artist::albums(session, &singer_mid, a.order).await?;
+    let total = all.len();
+    let singer_name = singer_name.or_else(|| artist::main_singer(&all));
+    let albums = filter_albums(all, a.kinds, a.num);
+    if a.json {
+        println!("{}", serde_json::to_string_pretty(&albums)?);
+        return Ok(true);
+    }
+    let who = singer_name.unwrap_or(singer_mid);
+    if albums.is_empty() {
+        anyhow::bail!("{who} 共 {total} 张专辑，没有符合 --type 的");
+    }
+    eprintln!("{who} 共 {total} 张专辑，列出 {} 张", albums.len());
+    print_artist_albums(&albums);
+    let picked: Vec<usize> = if a.yes {
+        (0..albums.len()).collect()
+    } else if !interactive() {
+        eprintln!(
+            "非交互环境，无法选择专辑。可加 -y 下载全部（建议配合 --type / -n 缩小范围），或用 `uta album --mid <mid>` 下载单张。"
+        );
+        return Ok(true);
+    } else {
+        choose_albums(&albums)?
+    };
+    if picked.is_empty() {
+        eprintln!("未选择任何专辑");
+        return Ok(true);
+    }
+    let n = picked.len();
+    let mut failed = Vec::new();
+    for (k, i) in picked.into_iter().enumerate() {
+        let hit = &albums[i];
+        eprintln!("\n[{}/{n}] 《{}》", k + 1, hit.name);
+        let r = async {
+            let album = album::fetch(session, &album::AlbumRef::Mid(hit.mid.clone())).await?;
+            print_album_header(&album);
+            let subdir = album.dir_name();
+            download_collection(session, album.songs, &subdir, None, false, true, settings).await
+        }
+        .await;
+        match r {
+            Ok(true) => {}
+            Ok(false) => failed.push(hit.name.clone()),
+            Err(e) => {
+                eprintln!("✘ 《{}》：{e:#}", hit.name);
+                failed.push(hit.name.clone());
+            }
+        }
+    }
+    if failed.is_empty() {
+        eprintln!("\n全部 {n} 张专辑完成");
+        Ok(true)
+    } else {
+        eprintln!(
+            "\n{n} 张专辑中 {} 张有失败：{}",
+            failed.len(),
+            failed
+                .iter()
+                .map(|f| format!("《{f}》"))
+                .collect::<Vec<_>>()
+                .join("、")
+        );
+        Ok(false)
+    }
 }
 
 async fn cmd_get(session: &Session, mids: &[String], settings: &Settings) -> Result<bool> {
@@ -735,6 +963,28 @@ async fn run(cli: Cli) -> Result<bool> {
             )
             .await
         }
+        Command::Artist {
+            query,
+            mid,
+            kinds,
+            order,
+            num,
+            json,
+            yes,
+            common,
+        } => {
+            let settings = common.settings(&defaults)?;
+            let args = ArtistArgs {
+                query: query.as_deref(),
+                mid: mid.as_deref(),
+                kinds,
+                order: *order,
+                num: *num,
+                json: *json,
+                yes: *yes,
+            };
+            cmd_artist(&session, args, &settings).await
+        }
         Command::Config { .. } => unreachable!("已在前面处理"),
     }
 }
@@ -775,6 +1025,76 @@ mod tests {
             Command::Get { common, .. } => common,
             _ => unreachable!(),
         }
+    }
+
+    #[test]
+    fn artist_cli() {
+        let cli = Cli::parse_from([
+            "uta",
+            "artist",
+            "周杰伦",
+            "-t",
+            "studio,ep",
+            "--order",
+            "hot",
+            "-n",
+            "3",
+            "-y",
+        ]);
+        let Command::Artist {
+            query,
+            kinds,
+            order,
+            num,
+            yes,
+            json,
+            ..
+        } = cli.command
+        else {
+            panic!("应为 artist");
+        };
+        assert_eq!(query.as_deref(), Some("周杰伦"));
+        assert_eq!(kinds, [AlbumKind::Studio, AlbumKind::Ep]);
+        assert_eq!(
+            (order, num, yes, json),
+            (AlbumOrder::Hot, Some(3), true, false)
+        );
+        let Command::Artist { kinds, order, .. } =
+            Cli::parse_from(["uta", "artist", "--mid", "0025NhlN2yWrP4"]).command
+        else {
+            panic!("应为 artist");
+        };
+        assert!(kinds.is_empty());
+        assert_eq!(order, AlbumOrder::New);
+        assert!(Cli::try_parse_from(["uta", "artist"]).is_err());
+        assert!(Cli::try_parse_from(["uta", "artist", "x", "--mid", "y"]).is_err());
+        assert!(Cli::try_parse_from(["uta", "artist", "x", "-t", "nope"]).is_err());
+    }
+
+    #[test]
+    fn album_filter() {
+        let a = |kind: AlbumKind| ArtistAlbum {
+            mid: String::new(),
+            name: String::new(),
+            singer: String::new(),
+            album_type: String::new(),
+            kind,
+            publish_date: String::new(),
+            song_num: 0,
+        };
+        let list = vec![
+            a(AlbumKind::Single),
+            a(AlbumKind::Studio),
+            a(AlbumKind::Ep),
+            a(AlbumKind::Studio),
+        ];
+        assert_eq!(filter_albums(list.clone(), &[], None).len(), 4);
+        let f = filter_albums(list.clone(), &[AlbumKind::Studio, AlbumKind::Ep], Some(2));
+        assert_eq!(
+            f.iter().map(|x| x.kind).collect::<Vec<_>>(),
+            [AlbumKind::Studio, AlbumKind::Ep]
+        );
+        assert!(filter_albums(list, &[AlbumKind::Live], None).is_empty());
     }
 
     #[test]

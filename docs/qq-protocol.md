@@ -295,6 +295,35 @@ Rust 版 1 次请求后按品质表从高到低挑首个能通过 probe 的。
 Rust 版 `uta album` 下载到 `<输出目录>/<歌手> - <专辑名>/`，文件名不带曲序，曲序/碟号写入标签
 （Vorbis `TRACKNUMBER`/`TRACKTOTAL`/`DISCNUMBER`/`DISCTOTAL`、ID3 `TRCK`/`TPOS`、MP4 `trkn`/`disk`），已有则不覆盖。
 
+## 3.6 歌手与歌手专辑（Python 版没有，以下全部为实测 2026-10-09）
+
+### 搜索歌手
+
+同搜索接口，`search_type = 1`。⚠️ 结果**不在** `item_singer`，而在 `data.body.singer[]`：
+
+- `singerMID`（14 位）、`singerID`、`singerName`、`singerName_hilight`（带 `<em>`）、`albumNum`、`songNum`、`mvNum`、`singerPic`
+- 搜"周杰伦"第一条即本人（`0025NhlN2yWrP4`，43 张专辑）；搜 "jay" 第一条是同名的另一位歌手 "JAY"。
+  Rust 版：名字与关键词完全一致（忽略大小写）直接选用，否则交互选择（`-y` / `--json` / 非交互取第 1 个）。
+
+### 专辑列表
+
+`music.musichallAlbum.AlbumListServer` / `GetAlbumList`
+
+```json
+"param": {"singerMid": "0025NhlN2yWrP4", "singerID": 0, "order": 0, "begin": 0, "num": 80, "songNumTag": 1}
+```
+
+- 响应 `data.total`、`data.albumList[]`：`albumMid`、`albumID`、`albumName`、`albumType`、`publishDate`、
+  `totalNum`（曲目数，**需 `songNumTag=1`**，否则为 0）、`singerName`（合作专辑以 `/` 分隔多人）。
+- `order`：0 = 发行时间从新到旧，1 = 热度。
+- **单页最多 80 张**：`num=100/500` 也只返回 80。按 `begin += 80` 翻页无重复（邓丽君 397 张、刘德华 166 张实测取全）。
+- `singerMid` 为空时用 `singerID` 也可（周杰伦 4558 → total 43）。
+- 不存在的 singermid：`code = 104400`，`albumList` 为空。
+- `albumType` 实测取值：`录音室专辑`、`EP`、`Single`、`演唱会`、`人声音频`。
+  Rust 版 `--type`：studio / ep / single / live，其余归 other。
+- 歌手链接：`/n/ryqq/singer/{mid}`、`/n/yqq/singer/{mid}.html`、`?singermid=`。
+- 选中专辑后按 3.5 取曲目与详情，下载流程与 `album` 子命令相同。
+
 ## 4. 链接验证 probe
 
 `misc.py` `AudioLinkTester.test`：

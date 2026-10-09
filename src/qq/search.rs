@@ -145,6 +145,7 @@ pub fn plan_pages(limit: usize, page_size: usize) -> Vec<(usize, usize)> {
 #[derive(Debug, Clone, Copy)]
 pub enum SearchType {
     Song,
+    Singer,
     Album,
 }
 
@@ -152,6 +153,7 @@ impl SearchType {
     fn code(self) -> u32 {
         match self {
             SearchType::Song => 0,
+            SearchType::Singer => 1,
             SearchType::Album => 2,
         }
     }
@@ -159,6 +161,8 @@ impl SearchType {
     fn items_key(self) -> &'static str {
         match self {
             SearchType::Song => "item_song",
+            // 实测歌手结果不在 item_singer，而在 body.singer
+            SearchType::Singer => "singer",
             SearchType::Album => "item_album",
         }
     }
