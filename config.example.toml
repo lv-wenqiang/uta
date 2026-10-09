@@ -27,7 +27,7 @@ url = "https://dm.jfjt.cc/Song_V1"
 
 [defaults]
 # 命令行未指定时的默认值（命令行参数优先）。
-# source = "qq"               # 默认音源：qq | netease（或 "163"）
+# source = "qq"               # 默认音源：qq | netease（或 "163"）；["qq", "163"] 让 search 同时搜两个
 # output = "~/Music"          # 输出目录，默认当前目录
 # max_quality = "sq"          # master|atmos|hires|sq|hq|std，默认 master（单首常达 150–200MB）
 # jobs = 8                    # 解析并发 1..=64

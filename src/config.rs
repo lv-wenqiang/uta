@@ -26,13 +26,30 @@ pub struct Config {
 #[derive(Debug, Default, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Defaults {
-    /// 默认音源（qq / netease），未指定为 qq
-    pub source: Option<SourceKind>,
+    /// 默认音源：`"qq"`、`"163"`，或列表 `["qq", "163"]`（多个只用于 search）；未指定为 qq
+    #[serde(deserialize_with = "one_or_many")]
+    pub source: Option<Vec<SourceKind>>,
     /// 输出目录，支持 `~/` 开头
     pub output: Option<String>,
     pub max_quality: Option<Level>,
     pub jobs: Option<u16>,
     pub download_jobs: Option<u16>,
+}
+
+fn one_or_many<'de, D>(d: D) -> std::result::Result<Option<Vec<SourceKind>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(SourceKind),
+        Many(Vec<SourceKind>),
+    }
+    Ok(Some(match OneOrMany::deserialize(d)? {
+        OneOrMany::One(k) => vec![k],
+        OneOrMany::Many(v) => v,
+    }))
 }
 
 /// 把 `~/` 开头的路径展开到家目录。
@@ -175,10 +192,16 @@ mod tests {
         )
         .unwrap();
         assert!(c.netease.tmetu.enabled());
-        assert_eq!(c.defaults.source, Some(SourceKind::Netease));
+        assert_eq!(c.defaults.source, Some(vec![SourceKind::Netease]));
         assert!(Config::parse("[defaults]\nsource = \"kugou\"").is_err());
         let c = Config::parse("[defaults]\nsource = \"163\"").unwrap();
-        assert_eq!(c.defaults.source, Some(SourceKind::Netease));
+        assert_eq!(c.defaults.source, Some(vec![SourceKind::Netease]));
+        let c = Config::parse("[defaults]\nsource = [\"qq\", \"163\"]").unwrap();
+        assert_eq!(
+            c.defaults.source,
+            Some(vec![SourceKind::Qq, SourceKind::Netease])
+        );
+        assert_eq!(Config::parse("").unwrap().defaults.source, None);
         assert!(Config::parse("[netease]\nfoo = 1").is_err());
     }
 

@@ -22,6 +22,7 @@ uta artist <歌手链接> | --mid <mid>   # 直接指定歌手；--json 只输�
 uta playlist <歌单链接或ID>           # 下载整张歌单到 <输出目录>/<歌单名>/（终端里默认全选，-y 跳过选择）
 uta search "田馥甄" -s netease        # 网易云音乐（-s qq|netease，netease 也可写 163，默认 qq；album / artist / playlist / get 同样适用）
 uta get 'https://music.163.com/#/song?id=1481929839' <QQ 链接>   # 链接自动识别音源，可混用
+uta search "田馥甄" -s qq,163         # 多音源合并搜索：各取 -n 条交错排列，同一首歌只保留音质更好的一份（--no-merge 全部列出）
 uta search "晴天" -q sq              # 限制最高音质：master|atmos|hires|sq|hq|std（默认 master，单首常达 150–200MB）
 ```
 
@@ -89,7 +90,7 @@ uta config path      # 查看配置文件路径
   vkeys 为主；tang 是 vkeys 拿不到无损时的备用源（有限流，适合偶尔补几首）。
 - `[netease.tmetu]` / `[netease.chksz]` / `[netease.jfjt]`：网易云的第三方接口（均无需 key）；
   不配置时只有官方接口（免登录只给免费歌 320k，付费歌拿不到）。
-- `[defaults] source = "netease"`（或 `"163"`）可把默认音源改为网易云。
+- `[defaults] source = "netease"`（或 `"163"`）可把默认音源改为网易云；`source = ["qq", "163"]` 让 search 默认搜两个音源（其他命令用第一个）。
 - `[defaults]`：`output`、`max_quality`、`jobs`、`download_jobs` 的默认值。优先级：命令行 > 配置文件 > 内置默认。
 
 下载支持断点续传：中断（Ctrl-C、断网、失败）后未完成的部分保留为 `.part`，重新运行同一命令会自动从断点继续；

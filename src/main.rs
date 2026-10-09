@@ -1,6 +1,7 @@
 mod config;
 mod download;
 mod lrc;
+mod merge;
 mod model;
 mod net;
 mod netease;
@@ -49,9 +50,16 @@ struct Cli {
 
 #[derive(Args, Clone)]
 struct CommonArgs {
-    /// 音源：qq | netease（或 163）[默认: qq]；粘贴的链接会自动识别音源
-    #[arg(short = 's', long, value_enum)]
-    source: Option<SourceKind>,
+    /// 音源：qq | netease（或 163）[默认: qq]；粘贴的链接会自动识别音源。
+    /// search 可同时搜多个：-s qq,163
+    #[arg(
+        short = 's',
+        long,
+        value_enum,
+        value_delimiter = ',',
+        value_name = "SOURCE"
+    )]
+    source: Vec<SourceKind>,
     /// 只保留无损结果（第三方接口拿不到无损即丢弃）
     #[arg(long)]
     lossless: bool,
@@ -70,9 +78,10 @@ struct CommonArgs {
 }
 
 /// 合并命令行、配置文件 `[defaults]`、内置默认值后的最终设置。
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Settings {
-    source: SourceKind,
+    /// 去重后的音源列表（至少一个）；除 search 外只用第一个
+    sources: Vec<SourceKind>,
     opts: ResolveOptions,
     output: PathBuf,
     jobs: usize,
@@ -85,12 +94,15 @@ enum Command {
     Search {
         /// 搜索关键词
         keyword: String,
-        /// 取多少条搜索结果
+        /// 取多少条搜索结果（多音源时为每个音源各取 N 条）
         #[arg(short = 'n', long, default_value_t = 10, value_parser = clap::value_parser!(u16).range(1..=200))]
         num: u16,
         /// 只输出 JSON，不交互、不下载
         #[arg(long)]
         json: bool,
+        /// 多音源时不合并重复歌曲（默认同一首歌只保留音质更好的一份）
+        #[arg(long)]
+        no_merge: bool,
         #[command(flatten)]
         common: CommonArgs,
     },
@@ -278,7 +290,20 @@ impl CommonArgs {
             (None, None) => PathBuf::from("."),
         };
         Ok(Settings {
-            source: self.source.or(d.source).unwrap_or_default(),
+            sources: {
+                let list = if self.source.is_empty() {
+                    d.source.clone().unwrap_or_default()
+                } else {
+                    self.source.clone()
+                };
+                let mut seen = std::collections::HashSet::new();
+                let list: Vec<SourceKind> = list.into_iter().filter(|k| seen.insert(*k)).collect();
+                if list.is_empty() {
+                    vec![SourceKind::default()]
+                } else {
+                    list
+                }
+            },
             opts: ResolveOptions {
                 lossless_only: self.lossless,
                 max_level,
@@ -287,6 +312,21 @@ impl CommonArgs {
             jobs: self.jobs.or(d.jobs).unwrap_or(8) as usize,
             download_jobs: self.download_jobs.or(d.download_jobs).unwrap_or(4) as usize,
         })
+    }
+}
+
+impl Settings {
+    /// 主音源（非 search 命令只用它）。
+    fn source(&self) -> SourceKind {
+        self.sources[0]
+    }
+
+    /// 只有 search 支持多个音源。
+    fn single(self, command: &str) -> Result<Settings> {
+        if self.sources.len() > 1 {
+            anyhow::bail!("{command} 只支持一个音源，-s 只能给一个值（多音源仅用于 search）");
+        }
+        Ok(self)
     }
 }
 
@@ -414,15 +454,50 @@ async fn cmd_search(
     keyword: &str,
     num: usize,
     json: bool,
+    no_merge: bool,
     settings: &Settings,
 ) -> Result<bool> {
     let opts = settings.opts;
-    let songs = sources.search(settings.source, keyword, num).await?;
+    let kinds = &settings.sources;
+    // 多个音源并发搜索；某个音源失败只提示，不影响其他音源
+    let results =
+        futures::future::join_all(kinds.iter().map(|&k| sources.search(k, keyword, num))).await;
+    let mut lists = Vec::new();
+    let mut counts = Vec::new();
+    let mut last_err = None;
+    for (&k, r) in kinds.iter().zip(results) {
+        match r {
+            Ok(v) => {
+                counts.push(format!("{} {}", k.label(), v.len()));
+                lists.push(v);
+            }
+            Err(e) if kinds.len() > 1 => {
+                eprintln!("✘ {}搜索失败：{e:#}", k.label());
+                last_err = Some(e);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    let songs = merge::interleave(lists);
     if songs.is_empty() {
+        if let Some(e) = last_err {
+            return Err(e);
+        }
         anyhow::bail!("没有搜索到“{keyword}”相关的歌曲");
     }
-    eprintln!("搜索到 {} 首", songs.len());
-    let items = resolve_all(sources, songs, opts, settings.jobs).await;
+    if kinds.len() > 1 {
+        eprintln!("搜索到 {} 首（{}）", songs.len(), counts.join("，"));
+    } else {
+        eprintln!("搜索到 {} 首", songs.len());
+    }
+    let mut items = resolve_all(sources, songs, opts, settings.jobs).await;
+    if kinds.len() > 1 && !no_merge {
+        let (kept, merged) = merge::dedupe_across_sources(items);
+        items = kept;
+        if merged > 0 {
+            eprintln!("{merged} 首在多个音源都有，已保留音质更好的一份（--no-merge 可全部列出）");
+        }
+    }
 
     if json {
         println!("{}", serde_json::to_string_pretty(&items)?);
@@ -492,7 +567,7 @@ async fn download_collection(
     };
     let settings = Settings {
         output: settings.output.join(download::sanitize_filename(subdir)),
-        ..*settings
+        ..settings.clone()
     };
     download_and_report(sources, &selected, &settings).await
 }
@@ -505,7 +580,7 @@ async fn cmd_playlist(
     yes: bool,
     settings: &Settings,
 ) -> Result<bool> {
-    let kind = source::detect(input).unwrap_or(settings.source);
+    let kind = source::detect(input).unwrap_or(settings.source());
     let (id, name, songs) = sources.playlist(kind, input).await?;
     let total = songs.len();
     eprintln!("{}歌单《{name}》（{id}）共 {total} 首", kind.label());
@@ -571,7 +646,7 @@ async fn cmd_album(
     yes: bool,
     settings: &Settings,
 ) -> Result<bool> {
-    let kind = query.and_then(source::detect).unwrap_or(settings.source);
+    let kind = query.and_then(source::detect).unwrap_or(settings.source());
     let key = match (mid, query) {
         (Some(m), _) => source::parse_album(kind, m).with_context(|| match kind {
             SourceKind::Qq => format!("--mid 需要 14 位 albummid 或数字 albumID，收到：{m}"),
@@ -747,7 +822,10 @@ struct ArtistArgs<'a> {
 }
 
 async fn cmd_artist(sources: &Sources, a: ArtistArgs<'_>, settings: &Settings) -> Result<bool> {
-    let kind = a.query.and_then(source::detect).unwrap_or(settings.source);
+    let kind = a
+        .query
+        .and_then(source::detect)
+        .unwrap_or(settings.source());
     let (singer_mid, singer_name) = match (a.mid, a.query) {
         (Some(m), _) => (
             source::parse_singer(kind, m).with_context(|| match kind {
@@ -849,7 +927,7 @@ async fn cmd_get(sources: &Sources, mids: &[String], settings: &Settings) -> Res
     let mids: Vec<&String> = mids.iter().filter(|m| seen.insert(m.trim())).collect();
     let details: Vec<(usize, Result<Song>)> = stream::iter(mids.iter().enumerate())
         .map(|(i, input)| async move {
-            let kind = source::detect(input).unwrap_or(settings.source);
+            let kind = source::detect(input).unwrap_or(settings.source());
             let r = sources.song(kind, input).await;
             // 纯数字在 QQ 是 songid，用户想要的可能是网易云 id
             let numeric = input.trim().bytes().all(|b| b.is_ascii_digit());
@@ -957,13 +1035,23 @@ async fn run(cli: Cli) -> Result<bool> {
             keyword,
             num,
             json,
+            no_merge,
             common,
         } => {
             let settings = common.settings(&defaults)?;
-            cmd_search(&sources, keyword, *num as usize, *json, &settings).await
+            cmd_search(
+                &sources,
+                keyword,
+                *num as usize,
+                *json,
+                *no_merge,
+                &settings,
+            )
+            .await
         }
         Command::Get { mids, common } => {
-            cmd_get(&sources, mids, &common.settings(&defaults)?).await
+            let settings = common.settings(&defaults)?.single("get")?;
+            cmd_get(&sources, mids, &settings).await
         }
         Command::Playlist {
             playlist,
@@ -972,7 +1060,7 @@ async fn run(cli: Cli) -> Result<bool> {
             yes,
             common,
         } => {
-            let settings = common.settings(&defaults)?;
+            let settings = common.settings(&defaults)?.single("playlist")?;
             cmd_playlist(&sources, playlist, *num, *json, *yes, &settings).await
         }
         Command::Album {
@@ -983,7 +1071,7 @@ async fn run(cli: Cli) -> Result<bool> {
             yes,
             common,
         } => {
-            let settings = common.settings(&defaults)?;
+            let settings = common.settings(&defaults)?.single("album")?;
             cmd_album(
                 &sources,
                 query.as_deref(),
@@ -1005,7 +1093,7 @@ async fn run(cli: Cli) -> Result<bool> {
             yes,
             common,
         } => {
-            let settings = common.settings(&defaults)?;
+            let settings = common.settings(&defaults)?.single("artist")?;
             let args = ArtistArgs {
                 query: query.as_deref(),
                 mid: mid.as_deref(),
@@ -1218,10 +1306,8 @@ mod tests {
     #[test]
     fn settings_builtin_defaults() {
         let s = get_args(&[]).settings(&Defaults::default()).unwrap();
-        assert_eq!(
-            (s.source, s.opts.max_level),
-            (SourceKind::Qq, Level::Master)
-        );
+        assert_eq!(s.sources, [SourceKind::Qq]);
+        assert_eq!(s.opts.max_level, Level::Master);
         assert!(!s.opts.lossless_only);
         assert_eq!(s.output, PathBuf::from("."));
         assert_eq!((s.jobs, s.download_jobs), (8, 4));
@@ -1230,18 +1316,25 @@ mod tests {
     #[test]
     fn settings_priority_cli_over_config() {
         let d = Defaults {
-            source: Some(SourceKind::Netease),
+            source: Some(vec![SourceKind::Netease]),
             output: Some("~/Music".into()),
             max_quality: Some(Level::Sq),
             jobs: Some(4),
             download_jobs: Some(2),
         };
         let s = get_args(&[]).settings(&d).unwrap();
-        assert_eq!(s.source, SourceKind::Netease);
+        assert_eq!(s.source(), SourceKind::Netease);
         assert_eq!(
-            get_args(&["-s", "qq"]).settings(&d).unwrap().source,
+            get_args(&["-s", "qq"]).settings(&d).unwrap().source(),
             SourceKind::Qq
         );
+        // 多音源：逗号或重复 -s，去重保序；非 search 命令拒绝多个
+        let m = get_args(&["-s", "163,qq", "-s", "netease"])
+            .settings(&d)
+            .unwrap();
+        assert_eq!(m.sources, [SourceKind::Netease, SourceKind::Qq]);
+        assert!(m.clone().single("get").is_err());
+        assert!(s.clone().single("get").is_ok());
         assert_eq!(s.opts.max_level, Level::Sq);
         assert_eq!(s.output, dirs::home_dir().unwrap().join("Music"));
         assert_eq!((s.jobs, s.download_jobs), (4, 2));
