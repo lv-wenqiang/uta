@@ -19,6 +19,15 @@ keeping only the "fast lossless" path.
 
 Then create a config file (see [Configuration](#configuration)) — without third-party endpoints you usually won't get lossless audio.
 
+Shell completion (bash / zsh / fish / powershell / elvish):
+
+```bash
+uta completions zsh > ~/.zfunc/_uta          # zsh: make sure ~/.zfunc is in $fpath before compinit
+uta completions bash > ~/.local/share/bash-completion/completions/uta
+uta completions fish > ~/.config/fish/completions/uta.fish
+uta completions powershell >> $PROFILE       # PowerShell
+```
+
 ## Usage
 
 ```bash

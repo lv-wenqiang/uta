@@ -17,6 +17,15 @@
 
 然后创建配置文件（见[配置](#配置)）——不配置第三方接口时通常拿不到无损。
 
+命令行补全（bash / zsh / fish / powershell / elvish）：
+
+```bash
+uta completions zsh > ~/.zfunc/_uta          # zsh：确保 compinit 之前 ~/.zfunc 已在 $fpath 中
+uta completions bash > ~/.local/share/bash-completion/completions/uta
+uta completions fish > ~/.config/fish/completions/uta.fish
+uta completions powershell >> $PROFILE       # PowerShell
+```
+
 ## 用法
 
 ```bash

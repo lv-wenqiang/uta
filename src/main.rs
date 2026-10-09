@@ -192,6 +192,11 @@ enum Command {
         )]
         source: Vec<SourceKind>,
     },
+    /// 输出 shell 补全脚本，如 `uta completions zsh > ~/.zfunc/_uta`
+    Completions {
+        #[arg(value_enum)]
+        shell: clap_complete::Shell,
+    },
     /// 配置文件相关
     Config {
         #[command(subcommand)]
@@ -1076,6 +1081,11 @@ async fn run(cli: Cli) -> Result<bool> {
     if let Command::Config { action } = &cli.command {
         return cmd_config(action, cli.config.as_deref());
     }
+    if let Command::Completions { shell } = &cli.command {
+        use clap::CommandFactory;
+        clap_complete::generate(*shell, &mut Cli::command(), "uta", &mut std::io::stdout());
+        return Ok(true);
+    }
     let config = Config::load(cli.config.as_deref())?;
     if !config.vkeys.enabled() && !config.tang.enabled() && !config.netease.any_enabled() {
         eprintln!(
@@ -1173,7 +1183,7 @@ async fn run(cli: Cli) -> Result<bool> {
             }
             Ok(doctor::run(&sources, &kinds).await)
         }
-        Command::Config { .. } => unreachable!("已在前面处理"),
+        Command::Config { .. } | Command::Completions { .. } => unreachable!("已在前面处理"),
     }
 }
 
@@ -1291,6 +1301,23 @@ mod tests {
         // UNC 路径去掉前缀后语义会变，保持原样
         assert_eq!(strip_verbatim(r"\\?\UNC\srv\share"), r"\\?\UNC\srv\share");
         assert_eq!(strip_verbatim("/home/a/Music"), "/home/a/Music");
+    }
+
+    #[test]
+    fn completions_for_every_shell() {
+        use clap::{CommandFactory, ValueEnum};
+        for &shell in clap_complete::Shell::value_variants() {
+            let mut out = Vec::new();
+            clap_complete::generate(shell, &mut Cli::command(), "uta", &mut out);
+            let text = String::from_utf8(out).unwrap();
+            // 子命令与音源取值都应出现在补全脚本里
+            assert!(
+                text.contains("playlist") && text.contains("netease"),
+                "{shell:?}"
+            );
+        }
+        assert!(Cli::try_parse_from(["uta", "completions", "zsh"]).is_ok());
+        assert!(Cli::try_parse_from(["uta", "completions", "tcsh"]).is_err());
     }
 
     #[test]
