@@ -16,6 +16,7 @@ search(keyword)
   └─ POST musicu.fcg  DoSearchForQQMusicMobile  → item_song[]
 for each song (并行):
   ├─ resolve_url: vkeys(14→9) → xcvts(4 档) → 官方 GetVkey(品质表)
+  │    （Rust 版：vkeys(14→8) → tang → 官方 GetVkey）
   ├─ probe: HEAD（失败则 GET 8KB 嗅探）→ 格式 + 大小
   ├─ 过滤: 码率 < 320kbps 丢弃；--lossless 时非无损丢弃
   └─ lyric: GET fcg_query_lyric_new.fcg（base64）
@@ -160,18 +161,13 @@ module/method：`music.search.SearchCgiService` / `DoSearchForQQMusicMobile`
   9 档的 `O800….ogg` 两首都 404，所以 Rust 版在 9 档后追加 8 档（HQ 档位），否则 `--max-quality hq` 时付费歌几乎拿不到链接。
   7 档及以下低于 320kbps，会被低质过滤丢弃，不使用。
 - Rust 版 `--max-quality <master|atmos|hires|sq|hq|std>` 档位映射：
-  14→master，13/12→atmos，11→hires，10→sq，9/8→hq；xcvts 臻品母带→master、臻品全景声→atmos、臻品2.0→hires、SQ无损→sq；
+  14→master，13/12→atmos，11→hires，10→sq，9/8→hq；tang pq→atmos、sq→sq；
   官方 AI00→master，Q000/Q001→atmos，F000→sq，O801/O800/M800→hq，其余→std。
 
-### 3.2 xcvts（L1，需 apiKey）
+### 3.2 xcvts（L1，需 apiKey）——已下架，Rust 版已移除
 
-`GET https://api.xcvts.cn/api/music/qq?apiKey={key}&mid={mid}&type={quality}`
-
-- `type` 依次：`臻品母带`、`臻品全景声`、`臻品2.0`、`SQ无损`
-- 响应：`data.music`（直链）、`data.title`、`data.singer`、`data.lyric`
-- ⚠️ **实测 2026-10-08 已下架**：HTTP 200，`Content-Type: text/html`，正文为纯文本"接口已下架或不存在"。
-  Rust 版遇到非 JSON 响应即放弃整个 xcvts 接口（不再试其他档）。
-- apiKey 见 `qq.py` `_parsewithxcvtsapi` 的 `REQUEST_KEYS`（`"charlespikachu" + base64(key)`，去掉前 14 字符再 b64 解码）。**这是原作者申请的 key，Rust 版只从配置文件读取，不要硬编码进源码。**
+Python 版 `GET https://api.xcvts.cn/api/music/qq?apiKey={key}&mid={mid}&type={quality}`，`type` 为 `臻品母带`/`臻品全景声`/`臻品2.0`/`SQ无损`，直链在 `data.music`。
+实测 2026-10-08 返回 HTTP 200 + 纯文本"接口已下架或不存在"。Rust 版 2026-10-09 起移除该接口；旧配置里的 `[xcvts]` 段只告警、不报错。
 
 ### 3.2b tang（Python L2，Rust 版作为 vkeys 的无损备用源）
 
@@ -194,7 +190,7 @@ module/method：`music.search.SearchCgiService` / `DoSearchForQQMusicMobile`
   即大约每分钟 17 次左右。退避 1.5s/3s 等不过这个窗口，所以重试耗尽即熔断。
   熔断实测：只开 tang 解析 20 首，16 首拿到无损，触发限流后只告警一次，其余直接放弃，共 19s。
   Rust 版：全局最多 2 个并发请求；被限流时退避重试（1.5s、3s），仍失败则本次运行熔断不再请求。
-- Rust 版 L1 顺序：vkeys → tang → xcvts，拿到 SQ 及以上即停；否则继续问下一个，取档位最高的。
+- Rust 版第三方接口顺序：vkeys → tang，拿到 SQ 及以上即停；否则继续问下一个，取档位最高的。
   只开 tang 时（模拟 vkeys 失效）十一月的萧邦 10 首全部拿到全景声 / SQ。
 - 同一后端的 `api.nki.pw`（需 key）与 `api.hk0.cc` 响应格式相同但每次 11–13s，不接入。
 

@@ -18,7 +18,7 @@
 - 模块划分建议：
   - `qq/api.rs`（comm 构造、musicu 请求）
   - `qq/search.rs`
-  - `qq/resolve.rs`（vkeys / xcvts / GetVkey）
+  - `qq/resolve.rs`（vkeys / tang / GetVkey）
   - `probe.rs`（HEAD/GET 嗅探）
   - `lyric.rs`
   - `download.rs`
@@ -33,7 +33,7 @@
 ## 与 Python 版的有意差异
 
 1. vkeys 某档无 url 时降档继续（Python 是直接放弃该接口）。
-2. 只保留 L1（vkeys、xcvts）+ 官方 GetVkey；不移植 L2~L4（例外：tang，见第 9 条）。
+2. 只保留 L1 的 vkeys + 官方 GetVkey；不移植 L2~L4（例外：tang，见第 9 条）。xcvts 已下架，已移除。
 3. `--lossless`：L1 拿不到无损就直接丢弃该结果，不走兜底。
 4. ~~MVP 阶段 QIMEI36 用回落常量~~ —— 实测回落常量被按 QIMEI36 限流（搜索周期性返回空），改为默认请求真实 qimei（`qimei` feature），失败用随机 36 位 hex，**不用回落常量**；搜索空结果时换 QIMEI36 重试。详见 `docs/qq-protocol.md`。
 5. 官方 GetVkey 一次请求带全部品质文件名（批量），不逐档串行。

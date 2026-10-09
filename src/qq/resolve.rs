@@ -1,4 +1,4 @@
-//! 取下载直链：L1（vkeys → xcvts）优先，官方 GetVkey 兜底。
+//! 取下载直链：第三方接口（vkeys → tang）优先，官方 GetVkey 兜底。
 
 use std::time::Duration;
 
@@ -66,14 +66,6 @@ const VKEYS_QUALITIES: &[(u32, &str, Level)] = &[
     (8, "MP3 320k", Level::Hq),
 ];
 
-/// xcvts 品质档（从高到低）。
-const XCVTS_QUALITIES: &[(&str, Level)] = &[
-    ("臻品母带", Level::Master),
-    ("臻品全景声", Level::Atmos),
-    ("臻品2.0", Level::Hires),
-    ("SQ无损", Level::Sq),
-];
-
 /// 官方品质表（按档位从高到低）：(前缀, 扩展名, 说明, 档位)。
 pub const OFFICIAL_QUALITIES: &[(&str, &str, &str, Level)] = &[
     ("AI00", ".flac", "臻品母带", Level::Master),
@@ -110,7 +102,6 @@ const SUFFICIENT_EXTS: &[&str] = &["flac", "ogg"];
 pub enum Source {
     Vkeys,
     Tang,
-    Xcvts,
     Official,
 }
 
@@ -119,7 +110,6 @@ impl std::fmt::Display for Source {
         f.write_str(match self {
             Source::Vkeys => "vkeys",
             Source::Tang => "tang",
-            Source::Xcvts => "xcvts",
             Source::Official => "官方",
         })
     }
@@ -199,33 +189,6 @@ async fn via_vkeys(session: &Session, song: &Song, max_level: Level) -> Option<R
             });
         }
         debug!(mid = %song.mid, q, "vkeys 链接无效");
-    }
-    None
-}
-
-async fn via_xcvts(session: &Session, song: &Song, max_level: Level) -> Option<Resolved> {
-    let cfg = &session.config.xcvts;
-    for &(q, level) in XCVTS_QUALITIES.iter().filter(|q| q.1 <= max_level) {
-        let query = [
-            ("apiKey", cfg.api_key.trim()),
-            ("mid", &song.mid),
-            ("type", q),
-        ];
-        let Some(v) = get_json(session, cfg.url.trim(), &query).await else {
-            // 非 JSON（如"接口已下架"）或网络错误：整个接口不可用，不再试其他档
-            return None;
-        };
-        let Some(url) = v.pointer("/data/music").and_then(Value::as_str) else {
-            continue;
-        };
-        if let Some(p) = accept(session, song, url, true).await {
-            return Some(Resolved {
-                source: Source::Xcvts,
-                quality: q.to_string(),
-                level,
-                probe: p,
-            });
-        }
     }
     None
 }
@@ -316,11 +279,11 @@ async fn via_tang(session: &Session, song: &Song, max_level: Level) -> Option<Re
     None
 }
 
-/// L1：vkeys → tang → xcvts。拿到 SQ 及以上即停；否则继续问下一个，取档位最高的。
+/// 第三方接口：vkeys → tang。拿到 SQ 及以上即停；否则继续问下一个，取档位最高的。
 async fn via_l1(session: &Session, song: &Song, max_level: Level) -> Option<Resolved> {
     let cfg = &session.config;
     let mut best: Option<Resolved> = None;
-    for source in [Source::Vkeys, Source::Tang, Source::Xcvts] {
+    for source in [Source::Vkeys, Source::Tang] {
         if best
             .as_ref()
             .is_some_and(|b| b.level >= Level::Sq.min(max_level))
@@ -330,7 +293,6 @@ async fn via_l1(session: &Session, song: &Song, max_level: Level) -> Option<Reso
         let r = match source {
             Source::Vkeys if cfg.vkeys.enabled() => via_vkeys(session, song, max_level).await,
             Source::Tang if cfg.tang.enabled() => via_tang(session, song, max_level).await,
-            Source::Xcvts if cfg.xcvts.enabled() => via_xcvts(session, song, max_level).await,
             _ => None,
         };
         if let Some(r) = r
@@ -458,7 +420,6 @@ mod tests {
         // 各表必须按档位从高到低排列，否则"首个可用即停"会选错
         let sorted = |v: Vec<Level>| v.windows(2).all(|w| w[0] >= w[1]);
         assert!(sorted(VKEYS_QUALITIES.iter().map(|q| q.2).collect()));
-        assert!(sorted(XCVTS_QUALITIES.iter().map(|q| q.1).collect()));
         assert!(sorted(OFFICIAL_QUALITIES.iter().map(|q| q.3).collect()));
         // --max-quality sq 时 vkeys 只试 10、9、8 档
         let sq: Vec<u32> = VKEYS_QUALITIES

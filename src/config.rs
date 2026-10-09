@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
-use tracing::debug;
+use tracing::{debug, warn};
 
 use crate::qq::resolve::Level;
 
@@ -15,8 +15,10 @@ use crate::qq::resolve::Level;
 pub struct Config {
     pub vkeys: VkeysConfig,
     pub tang: TangConfig,
-    pub xcvts: XcvtsConfig,
     pub defaults: Defaults,
+    /// 已移除的 xcvts 接口（已下架）：旧配置里的这一段只提示、不报错。
+    #[serde(rename = "xcvts")]
+    legacy_xcvts: Option<toml::Value>,
 }
 
 /// 命令行未指定时使用的默认值。
@@ -60,23 +62,9 @@ impl TangConfig {
     }
 }
 
-#[derive(Debug, Default, Clone, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct XcvtsConfig {
-    /// 例：`https://api.xcvts.cn/api/music/qq`；url 或 api_key 留空则不使用 xcvts。
-    pub url: String,
-    pub api_key: String,
-}
-
 impl VkeysConfig {
     pub fn enabled(&self) -> bool {
         !self.url.trim().is_empty()
-    }
-}
-
-impl XcvtsConfig {
-    pub fn enabled(&self) -> bool {
-        !self.url.trim().is_empty() && !self.api_key.trim().is_empty()
     }
 }
 
@@ -87,6 +75,9 @@ pub fn default_path() -> Option<PathBuf> {
 impl Config {
     pub fn parse(text: &str) -> Result<Config> {
         let c: Config = toml::from_str(text)?;
+        if c.legacy_xcvts.is_some() {
+            warn!("配置中的 [xcvts] 已不再支持（接口已下架），可以删除这一段");
+        }
         let d = &c.defaults;
         if d.jobs.is_some_and(|j| !(1..=64).contains(&j)) {
             anyhow::bail!("defaults.jobs 须在 1..=64 之间");
@@ -131,14 +122,20 @@ mod tests {
             r#"
             [vkeys]
             url = "https://example.com/link"
-            [xcvts]
-            url = "https://example.com/qq"
-            api_key = "k"
+            [tang]
+            url = "https://example.com/tang"
             "#,
         )
         .unwrap();
         assert!(c.vkeys.enabled());
-        assert!(c.xcvts.enabled());
+        assert!(c.tang.enabled());
+    }
+
+    #[test]
+    fn legacy_xcvts_section_is_ignored() {
+        let c = Config::parse("[xcvts]\nurl = \"https://x\"\napi_key = \"k\"").unwrap();
+        assert!(c.legacy_xcvts.is_some());
+        assert!(!c.vkeys.enabled() && !c.tang.enabled());
     }
 
     #[test]
@@ -152,9 +149,6 @@ mod tests {
                 .tang
                 .enabled()
         );
-        assert!(!c.xcvts.enabled());
-        let c = Config::parse("[xcvts]\nurl = \"https://x\"\napi_key = \"\"").unwrap();
-        assert!(!c.xcvts.enabled());
     }
 
     #[test]
@@ -188,9 +182,10 @@ mod tests {
     }
 
     #[test]
-    fn example_file_parses_and_has_no_key() {
+    fn example_file_parses() {
         let c = Config::parse(include_str!("../config.example.toml")).unwrap();
-        assert!(c.xcvts.api_key.is_empty());
+        assert!(c.vkeys.enabled() && c.tang.enabled());
+        assert!(c.legacy_xcvts.is_none());
     }
 
     #[test]

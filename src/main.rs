@@ -685,7 +685,7 @@ async fn run(cli: Cli) -> Result<bool> {
         return cmd_config(action, cli.config.as_deref());
     }
     let config = Config::load(cli.config.as_deref())?;
-    if !config.vkeys.enabled() && !config.xcvts.enabled() {
+    if !config.vkeys.enabled() && !config.tang.enabled() {
         eprintln!(
             "提示：未配置第三方接口（见 config.example.toml），只能使用官方接口，通常拿不到无损。"
         );

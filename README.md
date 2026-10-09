@@ -27,7 +27,7 @@ uta search "晴天" -q sq              # 限制最高音质：master|atmos|hires
 | 方面 | 选择 |
 |---|---|
 | 搜索 | QQ 官方 `musicu.fcg` `DoSearchForQQMusicMobile` |
-| 取直链 | L1 第三方接口（vkeys → xcvts）优先，官方 `GetVkey` 兜底 |
+| 取直链 | 第三方接口（vkeys → tang）优先，官方 `GetVkey` 兜底 |
 | 并发 | tokio，所有结果并行解析（Python 版同页串行，慢的根源） |
 | TLS | rustls（不依赖 OpenSSL，可 musl 全静态） |
 | 标签 | lofty |
@@ -56,8 +56,8 @@ uta config init      # 生成 ~/.config/uta/config.toml（内容同 config.examp
 uta config path      # 查看配置文件路径
 ```
 
-- `[vkeys]` / `[tang]` / `[xcvts]`：第三方接口地址与 apiKey，程序不内置；不配置时只走官方接口（通常拿不到无损）。
-  vkeys 为主；tang 是 vkeys 拿不到无损时的备用源（有限流，适合偶尔补几首）；xcvts 目前已下架。
+- `[vkeys]` / `[tang]`：第三方接口地址，程序不内置；不配置时只走官方接口（通常拿不到无损）。
+  vkeys 为主；tang 是 vkeys 拿不到无损时的备用源（有限流，适合偶尔补几首）。
 - `[defaults]`：`output`、`max_quality`、`jobs`、`download_jobs` 的默认值。优先级：命令行 > 配置文件 > 内置默认。
 
 下载支持断点续传：中断（Ctrl-C、断网、失败）后未完成的部分保留为 `.part`，重新运行同一命令会自动从断点继续；
