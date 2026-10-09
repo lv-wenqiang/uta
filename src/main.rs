@@ -64,6 +64,9 @@ struct CommonArgs {
     /// 只保留无损结果（第三方接口拿不到无损即丢弃）
     #[arg(long)]
     lossless: bool,
+    /// 不从其他音源补链接（默认本音源拿不到时，到其他音源找同一首歌）
+    #[arg(long)]
+    no_fallback: bool,
     /// 最高音质档位 [默认: master，即臻品母带，单首常达 150–200MB]
     #[arg(short = 'q', long, value_enum)]
     max_quality: Option<Level>,
@@ -83,6 +86,8 @@ struct CommonArgs {
 struct Settings {
     /// 去重后的音源列表（至少一个）；除 search 外只用第一个
     sources: Vec<SourceKind>,
+    /// 本音源拿不到链接时到其他音源补
+    fallback: bool,
     opts: ResolveOptions,
     output: PathBuf,
     jobs: usize,
@@ -282,7 +287,7 @@ fn print_table(items: &[Item]) {
             it.resolved.probe.ext.clone(),
             fmt_size(it.resolved.probe.size),
             it.resolved.quality.clone(),
-            format!("{}·{}", it.song.source.label(), it.resolved.via),
+            source_text(it),
         ]);
     }
     println!("{table}");
@@ -317,6 +322,7 @@ impl CommonArgs {
                     list
                 }
             },
+            fallback: !self.no_fallback,
             opts: ResolveOptions {
                 lossless_only: self.lossless,
                 max_level,
@@ -349,21 +355,32 @@ async fn resolve_all(
     songs: Vec<Song>,
     opts: ResolveOptions,
     jobs: usize,
+    fallback: bool,
 ) -> Vec<Item> {
     let found = songs.len();
     eprintln!("正在解析 {found} 首的直链（并发 {jobs}）…");
     let mut resolved: Vec<(usize, Item)> = stream::iter(songs.into_iter().enumerate())
         .map(|(i, song)| async move {
-            sources
-                .resolve(&song, opts)
-                .await
-                .map(|r| (i, Item::new(song, r)))
+            let r = match sources.resolve(&song, opts).await {
+                None if fallback => sources.resolve_fallback(&song, opts).await,
+                r => r,
+            };
+            r.map(|r| (i, Item::new(song, r)))
         })
         .buffer_unordered(jobs)
         .filter_map(|x| async move { x })
         .collect()
         .await;
     resolved.sort_by_key(|(i, _)| *i);
+    let filled = resolved
+        .iter()
+        .filter(|(_, it)| it.resolved.fallback.is_some())
+        .count();
+    if filled > 0 {
+        eprintln!(
+            "{filled} 首在本音源拿不到，已从其他音源补上链接（来源列标「补」；--no-fallback 可关闭）"
+        );
+    }
     let dropped = found - resolved.len();
     if dropped > 0 {
         let why = if opts.lossless_only {
@@ -374,6 +391,14 @@ async fn resolve_all(
         eprintln!("{dropped} 首{why}，已忽略");
     }
     resolved.into_iter().map(|(_, it)| it).collect()
+}
+
+/// 来源列：音源·接口；从其他音源补的链接标「补」。
+fn source_text(it: &Item) -> String {
+    match it.resolved.fallback {
+        Some(k) => format!("{}·{}（补）", k.label(), it.resolved.via),
+        None => format!("{}·{}", it.song.source.label(), it.resolved.via),
+    }
 }
 
 fn select_label(i: usize, it: &Item) -> String {
@@ -510,7 +535,9 @@ async fn cmd_search(
     } else {
         eprintln!("搜索到 {} 首", songs.len());
     }
-    let mut items = resolve_all(sources, songs, opts, settings.jobs).await;
+    // 多音源搜索已经互补，不再额外补链
+    let fallback = settings.fallback && kinds.len() == 1;
+    let mut items = resolve_all(sources, songs, opts, settings.jobs, fallback).await;
     if kinds.len() > 1 && !no_merge {
         let (kept, merged) = merge::dedupe_across_sources(items);
         items = kept;
@@ -565,7 +592,14 @@ async fn download_collection(
     if let Some(n) = num {
         songs.truncate(n as usize);
     }
-    let items = resolve_all(sources, songs, settings.opts, settings.jobs).await;
+    let items = resolve_all(
+        sources,
+        songs,
+        settings.opts,
+        settings.jobs,
+        settings.fallback,
+    )
+    .await;
     if json {
         println!("{}", serde_json::to_string_pretty(&items)?);
         return Ok(true);
@@ -982,7 +1016,7 @@ async fn cmd_get(sources: &Sources, mids: &[String], settings: &Settings) -> Res
         anyhow::bail!("没有可下载的歌曲");
     }
     let wanted = songs.len();
-    let items = resolve_all(sources, songs, opts, settings.jobs).await;
+    let items = resolve_all(sources, songs, opts, settings.jobs, settings.fallback).await;
     if items.len() < wanted {
         all_ok = false;
     }

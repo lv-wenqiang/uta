@@ -20,6 +20,8 @@ pub enum SourceKind {
 }
 
 impl SourceKind {
+    pub const ALL: [SourceKind; 2] = [SourceKind::Qq, SourceKind::Netease];
+
     /// 表格里显示的简称。
     pub fn label(self) -> &'static str {
         match self {
@@ -140,6 +142,9 @@ pub struct Resolved {
     /// 下载时要带的 Referer
     #[serde(skip)]
     pub referer: Option<&'static str>,
+    /// 本音源拿不到、从其他音源补上的链接：链接所属的音源（歌曲信息仍是原音源的）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<SourceKind>,
 }
 
 /// 单个取链接口的检查结果（`uta doctor`）。

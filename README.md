@@ -48,6 +48,11 @@ uta doctor [-s qq,163]               # check search, lyrics and every download e
 
 `-s` works for `search`, `get`, `album`, `artist` and `playlist`; only `search` accepts multiple sources.
 
+**Cross-source fallback**: when a track can't be resolved on its own source (e.g. a greyed-out song in a QQ album),
+uta searches the other source for the same song (same title and first artist, duration within 5s) and downloads that audio,
+while keeping the original title / artist / album / track number / lyrics / cover. Such rows are marked `（补）` in the table
+and carry `"fallback"` in JSON. Disable with `--no-fallback`.
+
 Output: `<output>/<title> - <artist>.flac` plus a matching `.lrc`, with title / artist / album / lyrics / cover tags embedded.
 
 Downloads are resumable: after an interruption (Ctrl-C, network loss, failure) the partial file is kept as `.part`,

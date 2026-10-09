@@ -220,6 +220,7 @@ mod tests {
                     size: 1,
                 },
                 referer: None,
+                fallback: None,
             }),
             note: None,
             elapsed: Duration::ZERO,
@@ -265,6 +266,7 @@ mod tests {
                 size: 12_593_325,
             },
             referer: None,
+            fallback: None,
         };
         let r = provider_row(check("官方", true, Some(ok)), &f.paid, &f.free);
         assert_eq!(r.ok, Some(true));

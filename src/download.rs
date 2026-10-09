@@ -495,6 +495,7 @@ mod tests {
                     size: 1,
                 },
                 referer: None,
+                fallback: None,
             },
         )
     }

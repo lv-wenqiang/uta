@@ -75,6 +75,7 @@ fn resolved(source: Source, quality: &str, level: Level, probe: ProbeResult) -> 
         level,
         probe,
         referer: Some(REFERER),
+        fallback: None,
     }
 }
 

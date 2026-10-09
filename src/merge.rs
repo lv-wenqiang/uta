@@ -98,6 +98,7 @@ mod tests {
                     size,
                 },
                 referer: None,
+                fallback: None,
             },
         )
     }

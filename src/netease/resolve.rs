@@ -166,6 +166,7 @@ fn resolved(via: &'static str, label: &str, level: Level, probe: ProbeResult) ->
         probe,
         // 实测网易 CDN 不校验 Referer
         referer: None,
+        fallback: None,
     }
 }
 

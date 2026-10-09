@@ -3,6 +3,7 @@
 //! 用枚举分发而不是 trait object：音源数量少且固定，async fn 不需要 `async-trait`。
 
 use anyhow::{Context, Result};
+use tracing::debug;
 
 use crate::config::Config;
 use crate::model::{
@@ -33,6 +34,19 @@ impl AlbumKey {
             SourceKind::Netease => AlbumKey::Netease(id.to_string()),
         }
     }
+}
+
+/// 补链用的搜索词与条数：先"歌名 歌手"，有专辑名时再加"歌名 歌手 专辑"。
+fn fallback_queries(song: &Song) -> Vec<(String, usize)> {
+    let base = match song.singers.first() {
+        Some(s) => format!("{} {s}", song.title),
+        None => song.title.clone(),
+    };
+    let mut queries = vec![(base.clone(), 5)];
+    if !song.album.is_empty() && song.album != song.title {
+        queries.push((format!("{base} {}", song.album), 15));
+    }
+    queries
 }
 
 /// 链接属于哪个音源；不是已知音源的链接返回 None。
@@ -96,6 +110,46 @@ impl Sources {
             SourceKind::Qq => qq::resolve::resolve(&self.qq, song, opts).await,
             SourceKind::Netease => netease::resolve::resolve(&self.netease, song, opts).await,
         }
+    }
+
+    /// 本音源拿不到链接时，到其他音源找同一首歌补链接。
+    ///
+    /// 先搜"歌名 歌手"（前 5 条）；没有匹配且有专辑名时再搜"歌名 歌手 专辑"（前 15 条）——
+    /// 实测单字歌名（如《田》）只搜歌名 + 歌手时被淹没，加上专辑名后排第 8。
+    /// 用与合并搜索相同的判定（歌名、第一歌手一致，时长相差 ≤5s），避免补成别的版本；
+    /// 每次搜索最多试前 2 个匹配。返回的链接带 `fallback` 标记，歌曲信息仍用原来的。
+    pub async fn resolve_fallback(&self, song: &Song, opts: ResolveOptions) -> Option<Resolved> {
+        let queries = fallback_queries(song);
+        for kind in SourceKind::ALL.into_iter().filter(|&k| k != song.source) {
+            for (query, limit) in &queries {
+                let hits = match self.search(kind, query, *limit).await {
+                    Ok(h) => h,
+                    Err(e) => {
+                        debug!(id = %song.id, %kind, query, "补链搜索失败: {e:#}");
+                        break;
+                    }
+                };
+                let matches: Vec<&Song> = hits
+                    .iter()
+                    .filter(|c| crate::merge::same_song(song, c))
+                    .take(2)
+                    .collect();
+                debug!(id = %song.id, %kind, query, hits = hits.len(), matches = matches.len(), "补链搜索");
+                if matches.is_empty() {
+                    continue;
+                }
+                for cand in matches {
+                    if let Some(mut r) = self.resolve(cand, opts).await {
+                        debug!(id = %song.id, %kind, other = %cand.id, "已从其他音源补上链接");
+                        r.fallback = Some(kind);
+                        return Some(r);
+                    }
+                }
+                // 找到了同一首但对方也拿不到链接，不必再换搜索词
+                break;
+            }
+        }
+        None
     }
 
     /// 取歌词（已清理的 LRC）；没有歌词返回 `Ok(None)`。
@@ -193,6 +247,30 @@ impl Sources {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fallback_query_list() {
+        let song = |title: &str, singers: &[&str], album: &str| Song {
+            title: title.into(),
+            singers: singers.iter().map(|s| s.to_string()).collect(),
+            album: album.into(),
+            ..Song::default()
+        };
+        assert_eq!(
+            fallback_queries(&song("田", &["田馥甄"], "无人知晓")),
+            [
+                ("田 田馥甄".to_string(), 5),
+                ("田 田馥甄 无人知晓".to_string(), 15)
+            ]
+        );
+        // 单曲专辑与歌名相同、没有专辑、没有歌手
+        assert_eq!(
+            fallback_queries(&song("一二三", &["田馥甄"], "一二三")).len(),
+            1
+        );
+        assert_eq!(fallback_queries(&song("x", &["y"], "")).len(), 1);
+        assert_eq!(fallback_queries(&song("x", &[], ""))[0].0, "x");
+    }
 
     #[test]
     fn detect_and_parse() {
