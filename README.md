@@ -34,6 +34,7 @@ uta completions powershell >> $PROFILE       # PowerShell
 uta search "十一月的萧邦"            # search → table → arrow keys / space to multi-select → download
 uta search "晴天" -n 20 --lossless   # take 20 results, keep lossless only
 uta search "夜曲" --json             # print search results as JSON, non-interactive
+uta search "晴天" -n 20 --page 3     # results 41–60 (per source); in the picker, "▶ load next page" appends more
 uta search "晴天" -q sq              # cap quality: master|atmos|hires|sq|hq|std (default master, often 150–200MB per track)
 uta get <id|link>...                 # download by song id or song link (QQ songmid / songid, NetEase id)
 uta get <id> -o ~/Music -J 2         # output directory (default: current dir) and download concurrency (default 4)
@@ -66,6 +67,106 @@ Output: `<output>/<title> - <artist>.flac` plus a matching `.lrc`, with title / 
 
 Downloads are resumable: after an interruption (Ctrl-C, network loss, failure) the partial file is kept as `.part`,
 and running the same command again continues from where it stopped. Exit code is 130 on Ctrl-C and 1 if any track failed.
+
+## Command-line reference
+
+Run `uta <command> --help` for the full text at any time.
+
+### Global options
+
+Available on every command.
+
+| Option | Description |
+|---|---|
+| `--config <PATH>` | Config file path (default `~/.config/uta/config.toml`) |
+| `-v, --verbose` | Debug logging; `-vv` for more |
+| `-h, --help` / `-V, --version` | Help / version |
+
+### Common download options
+
+Shared by `search`, `get`, `playlist`, `album` and `artist`. When not given on the command line, the value comes from
+`[defaults]` in the config file, then from the built-in default.
+
+| Option | Default | Description |
+|---|---|---|
+| `-s, --source <SOURCE>` | `qq` | Source: `qq` \| `netease` (or `163`). Pasted links pick their source automatically; only `search` accepts several (`-s qq,163`) |
+| `--lossless` | off | Keep lossless results only; tracks without a lossless link are dropped |
+| `--no-fallback` | off | Don't look for the same song on another source when this source has no link |
+| `-q, --max-quality <LEVEL>` | `master` | Highest quality tier, low to high: `std` (≤192k), `hq` (320k), `sq` (16-bit FLAC), `hires` (24-bit FLAC), `atmos`, `master` (often 150–200MB per track) |
+| `-o, --output <DIR>` | current dir | Output directory |
+| `-j, --jobs <N>` | `8` | Link-resolving concurrency (1–64) |
+| `-J, --download-jobs <N>` | `4` | Download concurrency (1–16) |
+
+### `uta search <keyword>`
+
+Search → table → interactive multi-select → download.
+
+| Option | Default | Description |
+|---|---|---|
+| `-n, --num <N>` | `10` | Results per page (1–200); with several sources, N from each |
+| `-p, --page <N>` | `1` | Page to start from (page N starts at result `(N-1)*num+1`); "▶ load next page" at the end of the picker appends more |
+| `--json` | off | Print JSON only; no prompt, no download |
+| `--no-merge` | off | With several sources, list duplicates too (by default the same song is kept once, in the better quality) |
+
+### `uta get <SONG>...`
+
+Download by song id or link, non-interactively. Accepts several at once: QQ songmid or numeric songid, NetEase numeric id
+(add `-s netease`); QQ / NetEase links (including short share links) pick their source automatically and can be mixed.
+
+### `uta playlist <playlist>`
+
+Download a whole playlist to `<output>/<playlist name>/`. Takes a playlist link or ID, e.g.
+`https://y.qq.com/n/ryqq/playlist/7039749142` or `https://music.163.com/#/playlist?id=3778678`.
+In a terminal every track starts selected.
+
+| Option | Description |
+|---|---|
+| `-n, --num <N>` | Only the first N tracks |
+| `--json` | Print JSON only; no prompt, no download |
+| `-y, --yes` | Skip the prompt and download everything |
+
+### `uta album [keyword|link]`
+
+Download an album to `<output>/<artist> - <album>/`, with track / disc numbers tagged. Takes an album keyword or link,
+or use `--mid`.
+
+| Option | Description |
+|---|---|
+| `--mid <MID>` | Album id: QQ 14-char albummid or numeric albumID, NetEase numeric id |
+| `-n, --num <N>` | Only the first N tracks |
+| `--json` | Print JSON only; no prompt, no download (for a keyword, prints the album search results) |
+| `-y, --yes` | Skip the prompts: for a keyword take the first album, and download every track |
+
+### `uta artist [name|link]`
+
+List an artist's albums (release date / type / track count) → multi-select → download each into its own directory.
+Takes an artist name or link, or use `--mid`.
+
+| Option | Default | Description |
+|---|---|---|
+| `--mid <MID>` | | Artist id: QQ 14-char singermid, NetEase numeric id |
+| `-t, --type <TYPE>` | all | Only these types (comma-separated): `studio`, `ep`, `single`, `live`, `other` (instrumentals etc.) |
+| `--order <ORDER>` | `new` | Sort: `new` by release date, newest first; `hot` by popularity |
+| `-n, --num <N>` | | Only the first N albums (after type filtering) |
+| `--json` | | Print the album list as JSON only; no prompt, no download |
+| `-y, --yes` | | Skip the prompt and download every listed album |
+
+### Other commands
+
+| Command | Description |
+|---|---|
+| `uta doctor [-s qq,163]` | Check search, lyrics and every download endpoint per source (run this first if downloads fail); `-s` defaults to `[defaults] source` |
+| `uta config path` | Show the config file path |
+| `uta config init [--force]` | Write a config file from the example; `--force` overwrites an existing one |
+| `uta completions <SHELL>` | Print a completion script: `bash`, `zsh`, `fish`, `powershell`, `elvish` |
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Success (including cancelling the picker) |
+| `1` | Error, or some tracks failed to download |
+| `130` | Interrupted by Ctrl-C (unfinished `.part` files are kept for resuming) |
 
 ## Configuration
 
