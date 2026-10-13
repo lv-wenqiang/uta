@@ -11,6 +11,7 @@ mod qq;
 mod source;
 mod tags;
 
+use std::collections::HashSet;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -103,6 +104,9 @@ enum Command {
         /// 取多少条搜索结果（多音源时为每个音源各取 N 条）
         #[arg(short = 'n', long, default_value_t = 10, value_parser = clap::value_parser!(u16).range(1..=200))]
         num: u16,
+        /// 从第几页开始（每页 N 条，多音源时每个音源各取一页）；交互多选里还可继续加载下一页
+        #[arg(short = 'p', long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
+        page: u32,
         /// 只输出 JSON，不交互、不下载
         #[arg(long)]
         json: bool,
@@ -274,7 +278,8 @@ fn fmt_size(bytes: u64) -> String {
     }
 }
 
-fn print_table(items: &[Item]) {
+/// 打印结果表格；`start` 是第一行之前已列出的条数（加载下一页时编号接着往下）。
+fn print_table(items: &[Item], start: usize) {
     let mut table = Table::new();
     table
         .load_style(UTF8_FULL_CONDENSED)
@@ -284,7 +289,7 @@ fn print_table(items: &[Item]) {
         ]);
     for (i, it) in items.iter().enumerate() {
         table.add_row([
-            (i + 1).to_string(),
+            (start + i + 1).to_string(),
             it.song.title.clone(),
             it.song.singer_text(),
             it.song.album.clone(),
@@ -421,20 +426,54 @@ fn select_label(i: usize, it: &Item) -> String {
 
 /// 交互多选；返回选中的下标。用户取消时返回空。
 fn choose(items: &[Item], all_selected: bool) -> Result<Vec<usize>> {
-    let labels: Vec<String> = items
+    let defaults: Vec<usize> = if all_selected {
+        (0..items.len()).collect()
+    } else {
+        vec![]
+    };
+    multi_select(item_labels(items), &defaults)
+}
+
+/// 搜索结果的交互多选：`picked` 预先勾选；`more` 为 Some(N) 时末尾加一项「加载下一页」。
+/// 返回 (选中的下标, 是否要加载下一页)。用户取消时返回空且不加载。
+fn choose_paged(
+    items: &[Item],
+    picked: &[usize],
+    more: Option<usize>,
+) -> Result<(Vec<usize>, bool)> {
+    let mut labels = item_labels(items);
+    if let Some(n) = more {
+        labels.push(format!("▶ 加载下一页（每个音源再取 {n} 条）"));
+    }
+    let mut chosen = multi_select(labels, picked)?;
+    let load_more = more.is_some() && chosen.last() == Some(&items.len());
+    if load_more {
+        chosen.pop();
+    }
+    Ok((chosen, load_more))
+}
+
+fn item_labels(items: &[Item]) -> Vec<String> {
+    items
         .iter()
         .enumerate()
         .map(|(i, it)| select_label(i, it))
-        .collect();
-    let mut prompt = MultiSelect::new("选择要下载的歌曲：", labels)
+        .collect()
+}
+
+/// 返回选中的下标（升序）；用户取消时返回空。
+fn multi_select(labels: Vec<String>, defaults: &[usize]) -> Result<Vec<usize>> {
+    let picked = MultiSelect::new("选择要下载的歌曲：", labels)
         .with_page_size(15)
-        .with_help_message("↑↓ 移动，空格 选择，→ 全选，← 全不选，输入可过滤，回车 确认，Esc 取消");
-    if all_selected {
-        prompt = prompt.with_all_selected_by_default();
-    }
-    let picked = prompt.raw_prompt();
+        .with_default(defaults)
+        .with_help_message("↑↓ 移动，空格 选择，→ 全选，← 全不选，输入可过滤，回车 确认，Esc 取消")
+        .raw_prompt();
     match picked {
-        Ok(opts) => Ok(opts.into_iter().map(|o| o.index).collect()),
+        Ok(opts) => {
+            let mut idx: Vec<usize> = opts.into_iter().map(|o| o.index).collect();
+            idx.sort_unstable();
+            Ok(idx)
+        }
         Err(InquireError::OperationCanceled | InquireError::OperationInterrupted) => Ok(vec![]),
         Err(e) => Err(e).context("交互选择失败"),
     }
@@ -499,79 +538,181 @@ fn strip_verbatim(s: &str) -> &str {
         .map_or_else(|| s.strip_prefix(r"\\?\").unwrap_or(s), |_| s)
 }
 
-async fn cmd_search(
-    sources: &Sources,
-    keyword: &str,
+/// 一次搜索的固定参数。
+struct SearchQuery<'a> {
+    keyword: &'a str,
+    /// 每页条数（每个音源各取这么多）
     num: usize,
-    json: bool,
-    no_merge: bool,
-    settings: &Settings,
-) -> Result<bool> {
-    let opts = settings.opts;
-    let kinds = &settings.sources;
-    // 多个音源并发搜索；某个音源失败只提示，不影响其他音源
-    let results =
-        futures::future::join_all(kinds.iter().map(|&k| sources.search(k, keyword, num))).await;
+    /// 多音源时合并同一首歌
+    merge: bool,
+    settings: &'a Settings,
+}
+
+/// 一页搜索结果。
+struct SearchPage {
+    items: Vec<Item>,
+    /// 这一页搜到的新歌数（解析、过滤之前）
+    found: usize,
+    /// 是否可能还有下一页：有音源这一页搜到了新歌
+    more: bool,
+}
+
+/// 各音源并发搜索第 `page` 页，去掉之前出现过的歌（`seen` 搜到过的、`kept` 已列出的），
+/// 解析直链并跨音源合并。某个音源失败只提示，全部失败才返回错误。
+async fn search_page(
+    sources: &Sources,
+    q: &SearchQuery<'_>,
+    page: usize,
+    seen: &mut HashSet<(SourceKind, String)>,
+    kept: &[Song],
+) -> Result<SearchPage> {
+    let kinds = &q.settings.sources;
+    let multi = kinds.len() > 1;
+    let offset = (page - 1) * q.num;
+    let results = futures::future::join_all(
+        kinds
+            .iter()
+            .map(|&k| sources.search(k, q.keyword, offset, q.num)),
+    )
+    .await;
     let mut lists = Vec::new();
     let mut counts = Vec::new();
     let mut last_err = None;
     for (&k, r) in kinds.iter().zip(results) {
         match r {
             Ok(v) => {
+                let v = merge::unseen_songs(v, seen, kept, multi && q.merge);
                 counts.push(format!("{} {}", k.label(), v.len()));
                 lists.push(v);
             }
-            Err(e) if kinds.len() > 1 => {
+            Err(e) if multi => {
                 eprintln!("✘ {}搜索失败：{e:#}", k.label());
                 last_err = Some(e);
             }
             Err(e) => return Err(e),
         }
     }
-    let songs = merge::interleave(lists);
-    if songs.is_empty() {
-        if let Some(e) = last_err {
-            return Err(e);
-        }
-        anyhow::bail!("没有搜索到“{keyword}”相关的歌曲");
+    if let (true, Some(e)) = (lists.is_empty(), last_err) {
+        return Err(e);
     }
-    if kinds.len() > 1 {
-        eprintln!("搜索到 {} 首（{}）", songs.len(), counts.join("，"));
+    let more = lists.iter().any(|v| !v.is_empty());
+    let songs = merge::interleave(lists);
+    seen.extend(songs.iter().map(|s| (s.source, s.id.clone())));
+    let found = songs.len();
+    if found == 0 {
+        return Ok(SearchPage {
+            items: vec![],
+            found,
+            more,
+        });
+    }
+    let what = if page > 1 {
+        format!("第 {page} 页搜索到")
     } else {
-        eprintln!("搜索到 {} 首", songs.len());
+        "搜索到".to_string()
+    };
+    if multi {
+        eprintln!("{what} {found} 首（{}）", counts.join("，"));
+    } else {
+        eprintln!("{what} {found} 首");
     }
     // 多音源搜索已经互补，不再额外补链
-    let fallback = settings.fallback && kinds.len() == 1;
-    let mut items = resolve_all(sources, songs, opts, settings.jobs, fallback).await;
-    if kinds.len() > 1 && !no_merge {
+    let fallback = q.settings.fallback && !multi;
+    let mut items = resolve_all(sources, songs, q.settings.opts, q.settings.jobs, fallback).await;
+    if multi && q.merge {
         let (kept, merged) = merge::dedupe_across_sources(items);
         items = kept;
         if merged > 0 {
             eprintln!("{merged} 首在多个音源都有，已保留音质更好的一份（--no-merge 可全部列出）");
         }
     }
+    Ok(SearchPage { items, found, more })
+}
+
+async fn cmd_search(
+    sources: &Sources,
+    keyword: &str,
+    num: usize,
+    mut page: usize,
+    json: bool,
+    no_merge: bool,
+    settings: &Settings,
+) -> Result<bool> {
+    let q = SearchQuery {
+        keyword,
+        num,
+        merge: !no_merge,
+        settings,
+    };
+    let mut seen = HashSet::new();
+    let first = search_page(sources, &q, page, &mut seen, &[]).await?;
+    if first.found == 0 {
+        if page > 1 {
+            anyhow::bail!("“{keyword}”第 {page} 页没有结果");
+        }
+        anyhow::bail!("没有搜索到“{keyword}”相关的歌曲");
+    }
+    let SearchPage {
+        mut items,
+        mut more,
+        ..
+    } = first;
 
     if json {
         println!("{}", serde_json::to_string_pretty(&items)?);
         return Ok(true);
     }
-    if items.is_empty() {
+    let no_usable = |what: &str| {
         eprintln!(
-            "没有可用的结果{}",
-            if opts.lossless_only {
+            "{what}没有可用的结果{}",
+            if settings.opts.lossless_only {
                 "（--lossless）"
             } else {
                 ""
             }
-        );
-        return Ok(true);
+        )
+    };
+    if items.is_empty() {
+        no_usable("");
+    } else {
+        print_table(&items, 0);
     }
-    print_table(&items);
     if !interactive() {
-        eprintln!("非交互环境，无法多选。可用 --json 输出结果，或用 `uta get <mid>...` 下载。");
+        if !items.is_empty() {
+            eprintln!("非交互环境，无法多选。可用 --json 输出结果，或用 `uta get <mid>...` 下载。");
+        }
         return Ok(true);
     }
-    let picked = choose(&items, false)?;
+    let mut picked = Vec::new();
+    loop {
+        if items.is_empty() && !more {
+            return Ok(true);
+        }
+        let (chosen, load_more) = choose_paged(&items, &picked, more.then_some(num))?;
+        picked = chosen;
+        if !load_more {
+            break;
+        }
+        let kept: Vec<Song> = items.iter().map(|it| it.song.clone()).collect();
+        match search_page(sources, &q, page + 1, &mut seen, &kept).await {
+            Ok(next) => {
+                page += 1;
+                more = next.more;
+                if next.items.is_empty() {
+                    if next.found == 0 {
+                        eprintln!("没有更多结果了");
+                    } else {
+                        no_usable(&format!("第 {page} 页"));
+                    }
+                } else {
+                    print_table(&next.items, items.len());
+                    items.extend(next.items);
+                }
+            }
+            // 失败时保留「加载下一页」，可以再试
+            Err(e) => eprintln!("✘ 加载第 {} 页失败：{e:#}", page + 1),
+        }
+    }
     if picked.is_empty() {
         eprintln!("未选择任何歌曲");
         return Ok(true);
@@ -613,7 +754,7 @@ async fn download_collection(
         eprintln!("没有可用的结果");
         return Ok(false);
     }
-    print_table(&items);
+    print_table(&items, 0);
     let selected: Vec<Item> = if yes || !interactive() {
         items
     } else {
@@ -1028,7 +1169,7 @@ async fn cmd_get(sources: &Sources, mids: &[String], settings: &Settings) -> Res
     if items.is_empty() {
         return Ok(false);
     }
-    print_table(&items);
+    print_table(&items, 0);
     Ok(download_and_report(sources, &items, settings).await? && all_ok)
 }
 
@@ -1098,6 +1239,7 @@ async fn run(cli: Cli) -> Result<bool> {
         Command::Search {
             keyword,
             num,
+            page,
             json,
             no_merge,
             common,
@@ -1107,6 +1249,7 @@ async fn run(cli: Cli) -> Result<bool> {
                 &sources,
                 keyword,
                 *num as usize,
+                *page as usize,
                 *json,
                 *no_merge,
                 &settings,
@@ -1332,6 +1475,18 @@ mod tests {
             panic!("应为 search");
         };
         assert_eq!((num, json, common.lossless), (20, true, true));
+
+        let cli = Cli::parse_from(["uta", "search", "夜曲"]);
+        let Command::Search { page, .. } = cli.command else {
+            panic!("应为 search");
+        };
+        assert_eq!(page, 1);
+        let cli = Cli::parse_from(["uta", "search", "夜曲", "-n", "20", "--page", "3"]);
+        let Command::Search { num, page, .. } = cli.command else {
+            panic!("应为 search");
+        };
+        assert_eq!((num, page), (20, 3));
+        assert!(Cli::try_parse_from(["uta", "search", "夜曲", "-p", "0"]).is_err());
         assert_eq!(
             (common.jobs, common.download_jobs, common.output),
             (None, None, None)

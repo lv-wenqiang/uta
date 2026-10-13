@@ -97,7 +97,10 @@ module/method：`music.search.SearchCgiService` / `DoSearchForQQMusicMobile`
 
 - `searchid = rand(1..20)*18014398509481984 + rand(0..4194304)*4294967296 + (now_ms % 86400000)`，转字符串。
 - `search_type`：0 歌曲、2 专辑、3 歌单（见 `SearchType`）。
-- 分页：要 N 条就按 `num_per_page` 拆成多页，各页并行请求。
+- 分页：要 N 条就按 `num_per_page` 拆成多页，各页并行请求。`page_num` 从 1 开始，第 k 页即第 `(k-1)*num_per_page` 条起。
+  从任意位置 offset 取 N 条（`--page`、交互「加载下一页」）：N<10 且 offset 是 N 的倍数时直接请求 `num_per_page=N` 的对应页，
+  否则按每页 10 条覆盖区间、拼接后跳过页首多余的（`plan_range`）。
+- 超出结果范围的页同样返回 code=0 + 空 `item_song`，与 QIMEI36 限流无法区分，仍会换 QIMEI36 重试（实测约 1.7s 后放弃）。
 
 响应路径：`["music.search.SearchCgiService.DoSearchForQQMusicMobile"].data.body.item_song[]`
 

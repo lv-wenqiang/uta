@@ -96,11 +96,19 @@ impl Sources {
         }
     }
 
-    /// 搜索歌曲，最多 `limit` 条。
-    pub async fn search(&self, kind: SourceKind, keyword: &str, limit: usize) -> Result<Vec<Song>> {
+    /// 搜索歌曲，跳过前 `offset` 条后最多取 `limit` 条。
+    pub async fn search(
+        &self,
+        kind: SourceKind,
+        keyword: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Vec<Song>> {
         match kind {
-            SourceKind::Qq => qq::search::search(&self.qq, keyword, limit).await,
-            SourceKind::Netease => netease::music::search(&self.netease, keyword, limit).await,
+            SourceKind::Qq => qq::search::search(&self.qq, keyword, offset, limit).await,
+            SourceKind::Netease => {
+                netease::music::search(&self.netease, keyword, offset, limit).await
+            }
         }
     }
 
@@ -122,7 +130,7 @@ impl Sources {
         let queries = fallback_queries(song);
         for kind in SourceKind::ALL.into_iter().filter(|&k| k != song.source) {
             for (query, limit) in &queries {
-                let hits = match self.search(kind, query, *limit).await {
+                let hits = match self.search(kind, query, 0, *limit).await {
                     Ok(h) => h,
                     Err(e) => {
                         debug!(id = %song.id, %kind, query, "补链搜索失败: {e:#}");

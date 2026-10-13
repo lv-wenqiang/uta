@@ -1,7 +1,9 @@
 //! 多音源搜索结果的合并：交错排列各音源结果，跨音源的同一首歌只保留音质更好的一份。
 
 use crate::download::Item;
-use crate::model::Song;
+use std::collections::HashSet;
+
+use crate::model::{Song, SourceKind};
 
 /// 交错合并各音源的结果（第 1 名、第 1 名、第 2 名……），保持各自内部顺序。
 pub fn interleave<T>(lists: Vec<Vec<T>>) -> Vec<T> {
@@ -68,6 +70,20 @@ pub fn dedupe_across_sources(items: Vec<Item>) -> (Vec<Item>, usize) {
     (out, merged)
 }
 
+/// 加载下一页时去掉已经出现过的歌：`seen` 是搜到过的全部 (音源, id)，
+/// `kept` 是已列出的歌；`merge` 时其他音源的同一首也算已列出。
+pub fn unseen_songs(
+    new: Vec<Song>,
+    seen: &HashSet<(SourceKind, String)>,
+    kept: &[Song],
+    merge: bool,
+) -> Vec<Song> {
+    new.into_iter()
+        .filter(|s| !seen.contains(&(s.source, s.id.clone())))
+        .filter(|s| !merge || !kept.iter().any(|k| same_song(k, s)))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,6 +117,33 @@ mod tests {
                 fallback: None,
             },
         )
+    }
+
+    #[test]
+    fn drops_already_listed() {
+        use SourceKind::*;
+        let kept = [song(Qq, "夜曲", "周杰伦", 226)];
+        let seen: HashSet<(SourceKind, String)> = [
+            (Qq, kept[0].id.clone()),
+            (Netease, song(Netease, "晴天", "", 0).id),
+        ]
+        .into();
+        let new = vec![
+            song(Qq, "夜曲", "周杰伦", 226),        // 同一音源同一 id：已列出
+            song(Netease, "夜曲", "周杰伦", 227),   // 其他音源的同一首：已列出
+            song(Netease, "晴天", "周杰伦", 269),   // 搜到过（虽然没解析成功）
+            song(Netease, "七里香", "周杰伦", 299), // 新的
+        ];
+        let titles = |v: Vec<Song>| v.into_iter().map(|s| s.title).collect::<Vec<_>>();
+        assert_eq!(
+            titles(unseen_songs(new.clone(), &seen, &kept, true)),
+            ["七里香"]
+        );
+        // --no-merge：只按 id 去重
+        assert_eq!(
+            titles(unseen_songs(new, &seen, &kept, false)),
+            ["夜曲", "七里香"]
+        );
     }
 
     #[test]

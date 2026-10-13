@@ -102,7 +102,7 @@ async fn check_source(sources: &Sources, kind: SourceKind) -> (Vec<Row>, Health)
     let f = fixture(kind);
     let search = async {
         let t = Instant::now();
-        let r = sources.search(kind, f.keyword, 10).await;
+        let r = sources.search(kind, f.keyword, 0, 10).await;
         (r, t.elapsed())
     };
     let lyric = async {

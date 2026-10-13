@@ -44,11 +44,15 @@ async fn cloudsearch(
     Ok(v.get("result").cloned().unwrap_or(Value::Null))
 }
 
-/// 搜索歌曲，最多 `limit` 条（按 id 去重）。
-pub async fn search(session: &Session, keyword: &str, limit: usize) -> Result<Vec<Song>> {
+/// 搜索歌曲，跳过前 `offset` 条后返回最多 `limit` 条（按 id 去重）。
+pub async fn search(
+    session: &Session,
+    keyword: &str,
+    mut offset: usize,
+    limit: usize,
+) -> Result<Vec<Song>> {
     let mut out: Vec<Song> = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    let mut offset = 0;
     while out.len() < limit {
         let n = (limit - out.len()).min(SEARCH_PAGE);
         let result = cloudsearch(session, keyword, 1, n, offset).await?;
@@ -447,8 +451,14 @@ mod net_tests {
     #[ignore = "需要网络"]
     async fn netease_real() {
         let s = session();
-        let songs = search(&s, "田馥甄", 15).await.unwrap();
+        let songs = search(&s, "田馥甄", 0, 15).await.unwrap();
         assert_eq!(songs.len(), 15);
+        let next = search(&s, "田馥甄", 15, 15).await.unwrap();
+        assert_eq!(next.len(), 15);
+        assert!(
+            next.iter().all(|n| songs.iter().all(|s| s.id != n.id)),
+            "第 2 页与第 1 页重复"
+        );
         let d = song_detail(&s, "1481929839").await.unwrap();
         assert_eq!(
             (d.title.as_str(), d.album.as_str()),

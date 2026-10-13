@@ -106,6 +106,25 @@ pub fn plan_pages(limit: usize, page_size: usize) -> Vec<(usize, usize)> {
         .collect()
 }
 
+/// 取第 `offset` 条起的 `limit` 条：返回 (要请求的页, 拼接后跳过的条数)。
+///
+/// 每页最多 [`PAGE_SIZE`] 条；`limit` 不足一页且 `offset` 与之对齐时只请求一页 `limit` 条，
+/// 否则按 [`PAGE_SIZE`] 分页覆盖整个区间。
+pub fn plan_range(offset: usize, limit: usize) -> (Vec<(usize, usize)>, usize) {
+    if limit == 0 {
+        return (vec![], 0);
+    }
+    let size = if limit < PAGE_SIZE && offset.is_multiple_of(limit) {
+        limit
+    } else {
+        PAGE_SIZE
+    };
+    let pages = (offset / size + 1..=(offset + limit).div_ceil(size))
+        .map(|p| (p, size))
+        .collect();
+    (pages, offset % size)
+}
+
 /// 搜索类型（qqutils.py `SearchType`）。
 #[derive(Debug, Clone, Copy)]
 pub enum SearchType {
@@ -175,13 +194,23 @@ pub async fn search_page(
             tokio::time::sleep(Duration::from_millis(300 * attempt as u64)).await;
         }
     }
-    warn!(page_num, "多次重试后搜索结果仍为空");
+    // 后面的页为空多半只是结果翻完了
+    if page_num == 1 {
+        warn!(page_num, "多次重试后搜索结果仍为空");
+    } else {
+        debug!(page_num, "多次重试后搜索结果仍为空（可能已无更多结果）");
+    }
     Ok(Vec::new())
 }
 
-/// 搜索歌曲，返回最多 `limit` 条，按 mid 去重并保持接口顺序。
-pub async fn search(session: &Session, keyword: &str, limit: usize) -> Result<Vec<Song>> {
-    let pages = plan_pages(limit, PAGE_SIZE.min(limit.max(1)));
+/// 搜索歌曲，跳过前 `offset` 条后返回最多 `limit` 条，按 mid 去重并保持接口顺序。
+pub async fn search(
+    session: &Session,
+    keyword: &str,
+    offset: usize,
+    limit: usize,
+) -> Result<Vec<Song>> {
+    let (pages, skip) = plan_range(offset, limit);
     let results = try_join_all(
         pages
             .iter()
@@ -192,6 +221,7 @@ pub async fn search(session: &Session, keyword: &str, limit: usize) -> Result<Ve
     Ok(results
         .iter()
         .flatten()
+        .skip(skip)
         .filter_map(song_from_item)
         .filter(|s| seen.insert(s.id.clone()))
         .take(limit)
@@ -240,6 +270,22 @@ mod tests {
         assert_eq!(plan_pages(25, 10), vec![(1, 10), (2, 10), (3, 10)]);
         assert_eq!(plan_pages(3, 3), vec![(1, 3)]);
         assert!(plan_pages(0, 10).is_empty());
+    }
+
+    #[test]
+    fn range_pages() {
+        // 从头取：与 plan_pages 一致，不足一页时按 limit 取一页
+        assert_eq!(plan_range(0, 20), (vec![(1, 10), (2, 10)], 0));
+        assert_eq!(plan_range(0, 3), (vec![(1, 3)], 0));
+        // 与每页条数对齐：直接取对应页
+        assert_eq!(plan_range(20, 10), (vec![(3, 10)], 0));
+        assert_eq!(plan_range(6, 3), (vec![(3, 3)], 0));
+        assert_eq!(plan_range(20, 20), (vec![(3, 10), (4, 10)], 0));
+        // 不对齐：按 10 条一页覆盖区间，再跳过页首多余的
+        assert_eq!(plan_range(5, 10), (vec![(1, 10), (2, 10)], 5));
+        assert_eq!(plan_range(4, 3), (vec![(1, 10)], 4));
+        assert_eq!(plan_range(25, 15), (vec![(3, 10), (4, 10)], 5));
+        assert_eq!(plan_range(10, 0), (vec![], 0));
     }
 
     #[test]
@@ -309,11 +355,28 @@ mod net_tests {
     #[tokio::test]
     #[ignore = "需要网络"]
     async fn search_real() {
-        let songs = search(&session(), "十一月的萧邦", 15).await.unwrap();
+        let songs = search(&session(), "十一月的萧邦", 0, 15).await.unwrap();
         assert_eq!(songs.len(), 15);
         let yequ = songs.iter().find(|s| s.id == "001zMQr71F1Qo8").unwrap();
         assert_eq!(yequ.title, "夜曲");
         assert_eq!(yequ.album, "十一月的萧邦");
         assert!(yequ.singers.contains(&"周杰伦".to_string()));
+    }
+
+    #[tokio::test]
+    #[ignore = "需要网络"]
+    async fn search_pages_real() {
+        let s = session();
+        let ids = |v: Vec<Song>| v.into_iter().map(|s| s.id).collect::<Vec<_>>();
+        let first = ids(search(&s, "周杰伦", 0, 20).await.unwrap());
+        let second = ids(search(&s, "周杰伦", 20, 20).await.unwrap());
+        assert_eq!((first.len(), second.len()), (20, 20));
+        assert!(
+            second.iter().all(|id| !first.contains(id)),
+            "第 2 页与第 1 页重复"
+        );
+        // 不对齐的区间：与整页结果的对应切片一致
+        let mid = ids(search(&s, "周杰伦", 5, 10).await.unwrap());
+        assert_eq!(mid, first[5..15]);
     }
 }
