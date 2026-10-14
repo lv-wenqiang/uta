@@ -14,6 +14,7 @@ use tokio::io::{AsyncWriteExt, BufWriter};
 use tracing::{debug, warn};
 
 use crate::model::{Resolved, Song};
+use crate::naming::Naming;
 use crate::source::Sources;
 use crate::tags::{self, CoverCache, TagData, Written};
 
@@ -83,30 +84,27 @@ pub fn sanitize_filename(name: &str) -> String {
     s
 }
 
-/// 文件名主干：`歌名 - 歌手`。
-pub fn file_stem(song: &Song) -> String {
-    let singers = song.singer_text();
-    let raw = if singers.is_empty() {
-        song.title.clone()
-    } else {
-        format!("{} - {}", song.title, singers)
-    };
-    sanitize_filename(&raw)
-}
-
 /// 为一批歌分配输出路径；同批内重名的追加 ` [id]` 区分（跨次运行也稳定）。
-pub fn plan_paths(items: &[Item], out_dir: &Path) -> Vec<PathBuf> {
+pub fn plan_paths(items: &[Item], out_dir: &Path, naming: &Naming) -> Vec<PathBuf> {
     let mut seen = HashSet::new();
     items
         .iter()
         .map(|it| {
             let ext = &it.resolved.probe.ext;
-            let mut stem = file_stem(&it.song);
-            if !seen.insert(format!("{stem}.{ext}").to_lowercase()) {
-                stem = sanitize_filename(&format!("{stem} [{}]", it.song.id));
-                seen.insert(format!("{stem}.{ext}").to_lowercase());
+            let rel = naming.relative_stem(&it.song);
+            let key = |p: &Path| format!("{}.{ext}", p.display()).to_lowercase();
+            let mut path = out_dir.join(&rel);
+            if !seen.insert(key(&path)) {
+                let name = rel
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                path.set_file_name(sanitize_filename(&format!("{name} [{}]", it.song.id)));
+                seen.insert(key(&path));
             }
-            out_dir.join(format!("{stem}.{ext}"))
+            let mut s = path.into_os_string();
+            s.push(format!(".{ext}"));
+            PathBuf::from(s)
         })
         .collect()
 }
@@ -396,13 +394,15 @@ pub async fn download_all(
     client: &reqwest::Client,
     sources: &Sources,
     items: &[Item],
-    out_dir: &Path,
+    paths: &[PathBuf],
     jobs: usize,
 ) -> Result<Vec<Outcome>> {
-    tokio::fs::create_dir_all(out_dir)
-        .await
-        .with_context(|| format!("无法创建输出目录 {}", out_dir.display()))?;
-    let paths = plan_paths(items, out_dir);
+    let dirs: HashSet<&Path> = paths.iter().filter_map(|p| p.parent()).collect();
+    for dir in dirs {
+        tokio::fs::create_dir_all(dir)
+            .await
+            .with_context(|| format!("无法创建输出目录 {}", dir.display()))?;
+    }
     let covers = CoverCache::default();
 
     let mp = MultiProgress::new();
@@ -428,7 +428,7 @@ pub async fn download_all(
         }
     };
 
-    let mut results: Vec<(usize, Outcome)> = stream::iter(items.iter().zip(&paths).enumerate())
+    let mut results: Vec<(usize, Outcome)> = stream::iter(items.iter().zip(paths).enumerate())
         .map(|(i, (item, path))| {
             let mp = &mp;
             let bar_style = &bar_style;
@@ -522,12 +522,37 @@ mod tests {
     }
 
     #[test]
-    fn stems() {
+    fn default_names() {
+        let items = [
+            item("m", "珊瑚海", &["周杰伦", "Lara梁心颐"], "flac"),
+            item("n", "无名", &[], "mp3"),
+        ];
+        let paths = plan_paths(&items, Path::new("/out"), &Naming::default());
+        assert_eq!(paths[0], Path::new("/out/珊瑚海 - 周杰伦, Lara梁心颐.flac"));
+        assert_eq!(paths[1], Path::new("/out/无名.mp3"));
+    }
+
+    #[test]
+    fn plan_paths_with_dirs_and_dots() {
+        let mut it = item("a1", "晴天", &["周杰伦"], "flac");
+        it.song.album = "叶惠美".into();
+        it.song.track = Some(crate::model::Track {
+            number: 3,
+            total: 11,
+            disc: None,
+        });
+        let naming = Naming {
+            single: "{title}".into(),
+            album: "{album}/{track:02}. {title}".into(),
+        };
+        let dup = it.clone();
+        let paths = plan_paths(&[it, dup], Path::new("/out"), &naming);
+        assert_eq!(paths[0], Path::new("/out/叶惠美/03. 晴天.flac"));
+        assert_eq!(paths[1], Path::new("/out/叶惠美/03. 晴天 [a1].flac"));
         assert_eq!(
-            file_stem(&song("m", "珊瑚海", &["周杰伦", "Lara梁心颐"])),
-            "珊瑚海 - 周杰伦, Lara梁心颐"
+            paths[0].with_extension("lrc"),
+            Path::new("/out/叶惠美/03. 晴天.lrc")
         );
-        assert_eq!(file_stem(&song("m", "无名", &[])), "无名");
     }
 
     #[test]
@@ -537,7 +562,7 @@ mod tests {
             item("b2", "晴天", &["周杰伦"], "flac"),
             item("c3", "晴天", &["周杰伦"], "mp3"),
         ];
-        let paths = plan_paths(&items, Path::new("/out"));
+        let paths = plan_paths(&items, Path::new("/out"), &Naming::default());
         assert_eq!(paths[0], Path::new("/out/晴天 - 周杰伦.flac"));
         assert_eq!(paths[1], Path::new("/out/晴天 - 周杰伦 [b2].flac"));
         assert_eq!(paths[2], Path::new("/out/晴天 - 周杰伦.mp3"));

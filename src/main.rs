@@ -4,6 +4,7 @@ mod download;
 mod lrc;
 mod merge;
 mod model;
+mod naming;
 mod net;
 mod netease;
 mod probe;
@@ -80,6 +81,10 @@ struct CommonArgs {
     /// 下载并发数 [默认: 4]
     #[arg(short = 'J', long, value_parser = clap::value_parser!(u16).range(1..=16))]
     download_jobs: Option<u16>,
+    /// 文件名模板，`/` 表示子目录；字段：{title} {artist} {album} {track} {track:02} {disc} {id} {source}
+    /// [默认: "{title} - {artist}"，专辑 / 歌手下载为 "{track:02}. {title} - {artist}"]
+    #[arg(long, value_name = "TEMPLATE")]
+    name: Option<String>,
 }
 
 /// 合并命令行、配置文件 `[defaults]`、内置默认值后的最终设置。
@@ -93,6 +98,7 @@ struct Settings {
     output: PathBuf,
     jobs: usize,
     download_jobs: usize,
+    naming: naming::Naming,
 }
 
 #[derive(Subcommand)]
@@ -340,6 +346,23 @@ impl CommonArgs {
             output,
             jobs: self.jobs.or(d.jobs).unwrap_or(8) as usize,
             download_jobs: self.download_jobs.or(d.download_jobs).unwrap_or(4) as usize,
+            naming: self.naming(d)?,
+        })
+    }
+
+    /// 命令行 `--name` 同时用于单曲与带曲序的歌；配置文件可分别指定。
+    fn naming(&self, d: &Defaults) -> Result<naming::Naming> {
+        if let Some(t) = &self.name {
+            naming::validate(t).context("--name")?;
+            return Ok(naming::Naming {
+                single: t.clone(),
+                album: t.clone(),
+            });
+        }
+        let def = naming::Naming::default();
+        Ok(naming::Naming {
+            single: d.name.clone().unwrap_or(def.single),
+            album: d.album_name.clone().unwrap_or(def.album),
         })
     }
 }
@@ -486,18 +509,13 @@ async fn download_and_report(
     settings: &Settings,
 ) -> Result<bool> {
     let client = build_download_client()?;
-    let download = download_all(
-        &client,
-        sources,
-        items,
-        &settings.output,
-        settings.download_jobs,
-    );
+    let paths = plan_paths(items, &settings.output, &settings.naming);
+    let download = download_all(&client, sources, items, &paths, settings.download_jobs);
     let outcomes = tokio::select! {
         r = download => r?,
         _ = tokio::signal::ctrl_c() => {
             // select 结束时下载 future 已被丢弃，文件句柄随之关闭；.part 保留用于续传
-            let kept = plan_paths(items, &settings.output)
+            let kept = paths
                 .iter()
                 .filter(|p| part_path(p).exists())
                 .count();
@@ -1569,6 +1587,7 @@ mod tests {
         assert!(!s.opts.lossless_only);
         assert_eq!(s.output, PathBuf::from("."));
         assert_eq!((s.jobs, s.download_jobs), (8, 4));
+        assert_eq!(s.naming, naming::Naming::default());
     }
 
     #[test]
@@ -1579,8 +1598,21 @@ mod tests {
             max_quality: Some(Level::Sq),
             jobs: Some(4),
             download_jobs: Some(2),
+            name: Some("{artist} - {title}".into()),
+            album_name: None,
         };
         let s = get_args(&[]).settings(&d).unwrap();
+        assert_eq!(s.naming.single, "{artist} - {title}");
+        assert_eq!(s.naming.album, naming::DEFAULT_ALBUM);
+        let n = get_args(&["--name", "{title}"])
+            .settings(&d)
+            .unwrap()
+            .naming;
+        assert_eq!(
+            (n.single.as_str(), n.album.as_str()),
+            ("{title}", "{title}")
+        );
+        assert!(get_args(&["--name", "{x}"]).settings(&d).is_err());
         assert_eq!(s.source(), SourceKind::Netease);
         assert_eq!(
             get_args(&["-s", "qq"]).settings(&d).unwrap().source(),

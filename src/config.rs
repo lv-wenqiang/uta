@@ -34,6 +34,10 @@ pub struct Defaults {
     pub max_quality: Option<Level>,
     pub jobs: Option<u16>,
     pub download_jobs: Option<u16>,
+    /// 文件名模板（单曲），见 `naming`
+    pub name: Option<String>,
+    /// 文件名模板（专辑 / 歌手下载等带曲序的歌）
+    pub album_name: Option<String>,
 }
 
 fn one_or_many<'de, D>(d: D) -> std::result::Result<Option<Vec<SourceKind>>, D::Error>
@@ -139,6 +143,11 @@ impl Config {
         if d.download_jobs.is_some_and(|j| !(1..=16).contains(&j)) {
             anyhow::bail!("defaults.download_jobs 须在 1..=16 之间");
         }
+        for (key, tpl) in [("name", &d.name), ("album_name", &d.album_name)] {
+            if let Some(t) = tpl {
+                crate::naming::validate(t).with_context(|| format!("defaults.{key}"))?;
+            }
+        }
         Ok(c)
     }
 
@@ -239,6 +248,16 @@ mod tests {
         assert!(Config::parse("[defaults]\nmax_quality = \"ultra\"").is_err());
         assert!(Config::parse("[defaults]\njobs = 0").is_err());
         assert!(Config::parse("[defaults]\ndownload_jobs = 17").is_err());
+    }
+
+    #[test]
+    fn name_templates() {
+        let c = Config::parse(
+            "[defaults]\nname = \"{artist} - {title}\"\nalbum_name = \"{album}/{track:02} {title}\"",
+        )
+        .unwrap();
+        assert_eq!(c.defaults.name.as_deref(), Some("{artist} - {title}"));
+        assert!(Config::parse("[defaults]\nname = \"{nope}\"").is_err());
     }
 
     #[test]

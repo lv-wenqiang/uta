@@ -32,3 +32,7 @@ url = "https://dm.jfjt.cc/Song_V1"
 # max_quality = "sq"          # master|atmos|hires|sq|hq|std，默认 master（单首常达 150–200MB）
 # jobs = 8                    # 解析并发 1..=64
 # download_jobs = 4           # 下载并发 1..=16
+# 文件名模板，"/" 表示子目录；字段：{title} {artist} {album} {track} {track:02} {disc} {id} {source}
+# 字段为空时连同两侧的分隔符一起省略。命令行 --name 会同时覆盖下面两项。
+# name = "{title} - {artist}"                  # 单曲（搜索、get、歌单、排行榜）
+# album_name = "{track:02}. {title} - {artist}" # 专辑 / 歌手下载（带曲序）
