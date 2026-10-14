@@ -38,13 +38,33 @@ uta search "晴天" -n 20 --page 3     # results 41–60 (per source); in the pi
 uta search "晴天" -q sq              # cap quality: master|atmos|hires|sq|hq|std (default master, often 150–200MB per track)
 uta get <id|link>...                 # download by song id or song link (QQ songmid / songid, NetEase id)
 uta get <id> -o ~/Music -J 2         # output directory (default: current dir) and download concurrency (default 4)
-uta album "十一月的萧邦"              # search albums → pick one → download to <output>/<artist> - <album>/ (track/disc numbers tagged)
+uta get "晴天 - 周杰伦" "夜曲"         # "title - artist" also works: searched, downloaded only if title and artist match
+uta get -i list.txt                  # read from a file (- for stdin): one id / link / "title - artist" per line, # for comments
+uta album "十一月的萧邦"              # search albums → pick one → download to <output>/<artist> - <album>/ (numbered files, plus cover.jpg)
 uta album <album link> | --mid <id>  # specify the album directly; -y skips selection (first match for keywords)
 uta artist "周杰伦"                  # artist → album list (release date / type / track count) → multi-select → one folder per album
 uta artist "周杰伦" -t studio,ep     # only studio albums and EPs (studio|ep|single|live|other); --order hot sorts by popularity
 uta artist <artist link> | --mid <id> # specify the artist directly; --json prints the album list; -y downloads every listed album
 uta playlist <playlist link or id>   # download a whole playlist to <output>/<playlist name>/ (all selected by default; -y skips selection)
+uta chart                            # list charts → pick one → download to <output>/<source> - <chart name>/
+uta chart 热歌榜 -n 50 -y             # pick a chart by (partial) name or id; -s 163 for NetEase charts
+uta tag ~/Music                      # fill in tags / cover / lyrics / .lrc for existing files (--dry-run shows matches only)
 ```
+
+### File names and download archive
+
+```bash
+uta search "晴天" --name "{artist}/{album}/{title}"   # file name template; / makes subdirectories
+uta playlist <playlist> --archive ~/.local/share/uta/archive.txt   # skip songs downloaded before
+```
+
+- Template fields: `{title}` `{artist}` `{album}` `{track}` `{track:02}` (zero-padded) `{disc}` `{id}` `{source}`;
+  an empty field is dropped together with the separators around it. Defaults: `{title} - {artist}` for single songs,
+  `{track:02}. {title} - {artist}` for album / artist downloads. `--name` overrides both; the config file can set them
+  separately with `[defaults] name` / `album_name`.
+- The archive holds one `qq <id>` / `netease <id>` per line, added after each successful download (or when the file already
+  exists); archived songs are skipped even if their files were renamed or moved. Enable it permanently with
+  `[defaults] archive = "~/..."`, disable it for one run with `--no-archive`; `--json` ignores it.
 
 ### Sources
 
@@ -56,7 +76,8 @@ uta search "田馥甄" -s qq,163         # merged search: -n results from each s
 uta doctor [-s qq,163]               # check search, lyrics and every download endpoint (run this first if downloads fail)
 ```
 
-`-s` works for `search`, `get`, `album`, `artist` and `playlist`; only `search` accepts multiple sources.
+`-s` works for `search`, `get`, `album`, `artist`, `playlist` and `chart`; only `search` accepts multiple sources
+(`tag` and `doctor` also take several, tried in order).
 
 **Cross-source fallback**: when a track can't be resolved on its own source (e.g. a greyed-out song in a QQ album),
 uta searches the other source for the same song (same title and first artist, duration within 5s) and downloads that audio,
@@ -64,6 +85,7 @@ while keeping the original title / artist / album / track number / lyrics / cove
 and carry `"fallback"` in JSON. Disable with `--no-fallback`.
 
 Output: `<output>/<title> - <artist>.flac` plus a matching `.lrc`, with title / artist / album / lyrics / cover tags embedded.
+Album / artist downloads also save `cover.jpg` in the album directory (unless a `cover.*` / `folder.*` image exists).
 
 Downloads are resumable: after an interruption (Ctrl-C, network loss, failure) the partial file is kept as `.part`,
 and running the same command again continues from where it stopped. Exit code is 130 on Ctrl-C and 1 if any track failed.
@@ -84,7 +106,7 @@ Available on every command.
 
 ### Common download options
 
-Shared by `search`, `get`, `playlist`, `album` and `artist`. When not given on the command line, the value comes from
+Shared by `search`, `get`, `playlist`, `album`, `artist` and `chart`. When not given on the command line, the value comes from
 `[defaults]` in the config file, then from the built-in default.
 
 | Option | Default | Description |
@@ -96,6 +118,9 @@ Shared by `search`, `get`, `playlist`, `album` and `artist`. When not given on t
 | `-o, --output <DIR>` | current dir | Output directory |
 | `-j, --jobs <N>` | `8` | Link-resolving concurrency (1–64) |
 | `-J, --download-jobs <N>` | `4` | Download concurrency (1–16) |
+| `--name <TEMPLATE>` | see above | File name template; `/` makes subdirectories |
+| `--archive <FILE>` | none | Download archive: skip songs in it and record new downloads |
+| `--no-archive` | off | Don't use the download archive for this run (overrides the config) |
 
 ### `uta search <keyword>`
 
@@ -112,6 +137,14 @@ Search → table → interactive multi-select → download.
 
 Download by song id or link, non-interactively. Accepts several at once: QQ songmid or numeric songid, NetEase numeric id
 (add `-s netease`); QQ / NetEase links (including short share links) pick their source automatically and can be mixed.
+
+An entry can also be `title - artist` (or just a title): the current source is searched (top 5) and the first result with the
+same title — and the same artist, when given — is used; entries with no match are reported as not found and the exit code
+is 1. Plain digits, 14-character alphanumerics (QQ songmid) and links are treated as ids; anything else as a title.
+
+| Option | Description |
+|---|---|
+| `-i, --input <FILE>` | Read entries from a file, `-` for stdin; one per line, blank lines and `#` lines ignored; can be mixed with arguments |
 
 ### `uta playlist <playlist>`
 
@@ -151,6 +184,27 @@ Takes an artist name or link, or use `--mid`.
 | `--json` | | Print the album list as JSON only; no prompt, no download |
 | `-y, --yes` | | Skip the prompt and download every listed album |
 
+### `uta chart [name|id]`
+
+Charts. Without an argument, lists every chart of the current source (group / update schedule / track count / id) and lets
+you pick one; with a (partial) chart name or id, uses that chart (several matches are listed). Downloads to
+`<output>/<source> - <chart name>/` — the directory has no date, so re-running with an archive keeps it in sync.
+Options as for `playlist` (`-n`, `--json`, `-y`); without a chart, `--json` prints the chart list.
+
+### `uta tag <file or directory>...`
+
+Fill in tags, cover, embedded lyrics and a matching `.lrc` for existing audio files (directories are searched recursively
+for flac / mp3 / m4a / ogg). Title and artist come from the file's tags, or from its name (`[NN. ]title - artist`) when
+missing; a search result is used only if the title matches, the artist matches (when known) and the duration is within 5s.
+Otherwise the file is skipped and reported. Existing tag fields and `.lrc` files are never overwritten. The exit code is 1
+if any file was unmatched or failed.
+
+| Option | Default | Description |
+|---|---|---|
+| `-s, --source <SOURCE>` | `[defaults] source` | Sources to match against, several allowed (`-s qq,163`), tried in order |
+| `--dry-run` | off | Only show what each file matches; write nothing |
+| `-j, --jobs <N>` | `4` | Concurrency (1–16) |
+
 ### Other commands
 
 | Command | Description |
@@ -182,7 +236,7 @@ Third-party endpoint URLs are **only** read from the config file and are never c
   can't provide lossless. Without them only the official endpoint is used (usually no lossless).
 - `[netease.tmetu]` / `[netease.chksz]` / `[netease.jfjt]`: NetEase third-party endpoints (no keys needed). Without them only the
   official endpoint is used, which gives 320k for free tracks and nothing for paid ones when not logged in.
-- `[defaults]`: default `source`, `output`, `max_quality`, `jobs`, `download_jobs`.
+- `[defaults]`: default `source`, `output`, `max_quality`, `jobs`, `download_jobs`, `name`, `album_name`, `archive`.
   `source = "163"` makes NetEase the default; `source = ["qq", "163"]` makes `search` use both (other commands use the first).
   Priority: command line > config file > built-in defaults.
 
