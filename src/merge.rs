@@ -47,6 +47,26 @@ pub fn same_song(a: &Song, b: &Song) -> bool {
     a.interval == 0 || b.interval == 0 || a.interval.abs_diff(b.interval) <= 5
 }
 
+/// 搜索结果是否就是用户写的「歌名 - 歌手」：歌名一致；写了歌手时，写的第一个歌手须在署名中
+/// （用户可能写「A, B」「A、B」「A/B」，署名顺序也可能不同）。
+pub fn matches_query(song: &Song, title: &str, artist: Option<&str>) -> bool {
+    if norm(&song.title) != norm(title) {
+        return false;
+    }
+    let Some(artist) = artist else {
+        return true;
+    };
+    if norm(&song.singer_text()) == norm(artist) {
+        return true;
+    }
+    let first = artist
+        .split([',', '，', '、', '/', '&'])
+        .map(norm)
+        .find(|a| !a.is_empty())
+        .unwrap_or_default();
+    song.singers.iter().any(|s| norm(s) == first)
+}
+
 /// `a` 是否比 `b` 更好：档位高优先，同档取文件大的；完全相同时保留先出现的。
 fn better(a: &Item, b: &Item) -> bool {
     (a.resolved.level, a.resolved.probe.size) > (b.resolved.level, b.resolved.probe.size)
@@ -212,5 +232,17 @@ mod tests {
                 (Netease, "要去什么地方")
             ]
         );
+    }
+
+    #[test]
+    fn query_matching() {
+        let mut s = song(SourceKind::Qq, "晴天（Live）", "周杰伦", 0);
+        s.singers.push("五月天".into());
+        assert!(matches_query(&s, "晴天(live)", None));
+        assert!(matches_query(&s, "晴天 (Live)", Some("周杰伦")));
+        assert!(matches_query(&s, "晴天(Live)", Some("五月天、周杰伦")));
+        assert!(matches_query(&s, "晴天(Live)", Some("周杰伦, 五月天")));
+        assert!(!matches_query(&s, "晴天", Some("周杰伦")));
+        assert!(!matches_query(&s, "晴天(Live)", Some("陈奕迅")));
     }
 }

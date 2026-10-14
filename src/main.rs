@@ -1,4 +1,5 @@
 mod archive;
+mod batch;
 mod config;
 mod doctor;
 mod download;
@@ -224,9 +225,12 @@ enum Command {
     /// 按歌曲 id / 歌曲链接直接下载（非交互）
     Get {
         /// 一个或多个歌曲 id 或链接：QQ 为 songmid / 数字 songid，网易为数字 id（需 -s netease）；
-        /// QQ / 网易链接（含分享短链）自动识别音源
-        #[arg(required = true, value_name = "SONG")]
+        /// QQ / 网易链接（含分享短链）自动识别音源；也可以写「歌名 - 歌手」，按关键词搜索并要求歌名、歌手一致
+        #[arg(required_unless_present = "input", value_name = "SONG")]
         mids: Vec<String>,
+        /// 从文件读取（`-` 为标准输入），每行一项，格式同 SONG；空行和 # 开头的行忽略
+        #[arg(short = 'i', long, value_name = "FILE")]
+        input: Option<String>,
         #[command(flatten)]
         common: CommonArgs,
     },
@@ -1235,12 +1239,61 @@ async fn cmd_artist(sources: &Sources, a: ArtistArgs<'_>, settings: &Settings) -
     }
 }
 
-async fn cmd_get(sources: &Sources, mids: &[String], settings: &Settings) -> Result<bool> {
+/// 按「歌名 - 歌手」搜索当前音源的前 5 条，取第一个歌名、歌手都对得上的。
+async fn find_song(
+    sources: &Sources,
+    kind: SourceKind,
+    title: &str,
+    artist: Option<&str>,
+) -> Result<Song> {
+    let query = match artist {
+        Some(a) => format!("{title} {a}"),
+        None => title.to_string(),
+    };
+    let hits = sources.search(kind, &query, 0, 5).await?;
+    hits.into_iter()
+        .find(|s| merge::matches_query(s, title, artist))
+        .with_context(|| {
+            let what = match artist {
+                Some(a) => format!("{title} - {a}"),
+                None => title.to_string(),
+            };
+            format!(
+                "{}上未找到：{what}（歌名、歌手需与搜索结果一致）",
+                kind.label()
+            )
+        })
+}
+
+async fn cmd_get(
+    sources: &Sources,
+    mids: &[String],
+    input: Option<&str>,
+    settings: &Settings,
+) -> Result<bool> {
     let opts = settings.opts;
+    let mut lines: Vec<String> = mids.to_vec();
+    if let Some(path) = input {
+        lines.extend(batch::read_input(path)?);
+    }
     let mut seen = std::collections::HashSet::new();
-    let mids: Vec<&String> = mids.iter().filter(|m| seen.insert(m.trim())).collect();
-    let details: Vec<(usize, Result<Song>)> = stream::iter(mids.iter().enumerate())
-        .map(|(i, input)| async move {
+    let entries: Vec<batch::Entry> = lines
+        .iter()
+        .filter_map(|l| batch::parse_entry(l))
+        .filter(|e| seen.insert(e.to_string()))
+        .collect();
+    if entries.is_empty() {
+        anyhow::bail!("没有要下载的歌曲（输入为空）");
+    }
+    let details: Vec<(usize, Result<Song>)> = stream::iter(entries.iter().enumerate())
+        .map(|(i, entry)| async move {
+            let input = match entry {
+                batch::Entry::Ref(r) => r,
+                batch::Entry::Query { title, artist } => {
+                    let r = find_song(sources, settings.source(), title, artist.as_deref()).await;
+                    return (i, r);
+                }
+            };
             let kind = source::detect(input).unwrap_or(settings.source());
             let r = sources.song(kind, input).await;
             // 纯数字在 QQ 是 songid，用户想要的可能是网易云 id
@@ -1374,9 +1427,13 @@ async fn run(cli: Cli) -> Result<bool> {
             )
             .await
         }
-        Command::Get { mids, common } => {
+        Command::Get {
+            mids,
+            input,
+            common,
+        } => {
             let settings = common.settings(&defaults)?.single("get")?;
-            cmd_get(&sources, mids, &settings).await
+            cmd_get(&sources, mids, input.as_deref(), &settings).await
         }
         Command::Playlist {
             playlist,
@@ -1616,7 +1673,7 @@ mod tests {
         );
 
         let cli = Cli::parse_from(["uta", "get", "a", "b", "-o", "/tmp/x", "-J", "2"]);
-        let Command::Get { mids, common } = cli.command else {
+        let Command::Get { mids, common, .. } = cli.command else {
             panic!("应为 get");
         };
         assert_eq!(mids, ["a", "b"]);
