@@ -6,13 +6,14 @@ use tracing::debug;
 
 use super::{Session, date_from_ms, names, song_from_json};
 use crate::model::{
-    Album, AlbumHit, AlbumKind, AlbumOrder, ArtistAlbum, SingerHit, Song, tracks_for,
+    Album, AlbumHit, AlbumKind, AlbumOrder, ArtistAlbum, Chart, SingerHit, Song, tracks_for,
 };
 
 const SEARCH: &str = "https://music.163.com/api/cloudsearch/pc";
 const DETAIL: &str = "https://interface3.music.163.com/api/v3/song/detail";
 const LYRIC: &str = "https://interface3.music.163.com/api/song/lyric";
 const PLAYLIST: &str = "https://music.163.com/api/v6/playlist/detail";
+const TOPLIST: &str = "https://music.163.com/api/toplist";
 /// 实测 cloudsearch 单页最多 100 条。
 const SEARCH_PAGE: usize = 100;
 /// 详情批量大小（实测 200 个一次返回 200 条）。
@@ -172,6 +173,47 @@ pub async fn playlist(session: &Session, id: &str) -> Result<Playlist> {
     let songs = details(session, &ids).await?;
     debug!(id, ids = ids.len(), songs = songs.len(), "网易云歌单");
     Ok(Playlist { name, songs })
+}
+
+/// 解析榜单列表：`list[]`。实测有 `ToplistType`（S/N/O/H）的是官方榜，其余为特色榜；
+/// 榜单 id 就是歌单 id，曲目走 [`playlist`]。
+pub fn parse_toplist(v: &Value) -> Vec<Chart> {
+    v.get("list")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|t| {
+            let id = t.get("id").and_then(Value::as_u64)?;
+            let s = |k: &str| {
+                t.get(k)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            let official = t.get("ToplistType").is_some_and(|x| !x.is_null());
+            Some(Chart {
+                id: id.to_string(),
+                name: s("name"),
+                group: if official { "官方榜" } else { "特色榜" }.into(),
+                update: s("updateFrequency"),
+                count: t.get("trackCount").and_then(Value::as_u64).unwrap_or(0),
+            })
+        })
+        .collect()
+}
+
+pub async fn toplist(session: &Session) -> Result<Vec<Chart>> {
+    let v = session
+        .get_json(TOPLIST)
+        .await
+        .context("获取网易云榜单列表失败")?;
+    let charts = parse_toplist(&v);
+    if charts.is_empty() {
+        bail!("网易云榜单列表为空");
+    }
+    Ok(charts)
 }
 
 /// 专辑的歌手：`artists[]`，没有则 `artist.name`。
@@ -387,6 +429,25 @@ pub async fn artist_albums(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toplist_groups() {
+        let v = json!({"code": 200, "list": [
+            {"id": 3778678, "name": "热歌榜", "updateFrequency": "刚刚更新", "trackCount": 200, "ToplistType": "H"},
+            {"id": 71384707, "name": "网易云古典榜", "updateFrequency": "每周四更新", "trackCount": 100, "ToplistType": null},
+            {"name": "无 id"}
+        ]});
+        let c = parse_toplist(&v);
+        assert_eq!(c.len(), 2);
+        assert_eq!(
+            (c[0].id.as_str(), c[0].group.as_str(), c[0].count),
+            ("3778678", "官方榜", 200)
+        );
+        assert_eq!(
+            (c[1].group.as_str(), c[1].update.as_str()),
+            ("特色榜", "每周四更新")
+        );
+    }
 
     #[test]
     fn lyric_flags() {

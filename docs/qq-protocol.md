@@ -327,6 +327,28 @@ Rust 版 `uta album` 下载到 `<输出目录>/<歌手> - <专辑名>/`，文件
 - 歌手链接：`/n/ryqq/singer/{mid}`、`/n/yqq/singer/{mid}.html`、`?singermid=`。
 - 选中专辑后按 3.5 取曲目与详情，下载流程与 `album` 子命令相同。
 
+## 3.7 排行榜（Python 版没有，以下全部为实测 2026-10-14）
+
+模块 `musicToplist.ToplistInfoServer`，走 musicu（ct=11 与 ct=24 都可，返回的榜单略有差异，Rust 版用 11）。
+
+### 榜单列表：`GetAll`
+
+`"param": {}`。响应 `data.group[]`：`groupName`（巅峰榜 / 地区榜 / 特色榜 / 全球榜 等），
+`toplist[]`：`topId`（数字）、`title`、`updateTips`（「每日更新」，也可能是「22首歌新上榜」这类文案）、
+`period`、`totalNum`（曲目数）、`intro`。共约 30 个榜单。
+
+### 榜单曲目：`GetDetail`
+
+```json
+"param": {"topId": 26, "offset": 0, "num": 100, "period": ""}
+```
+
+- `period` 为空串取最新一期。
+- 响应 `data.data`：`title`、`period`、`totalNum`；`data.songInfoList[]` 与专辑曲目的 `songInfo` 结构相同
+  （`mid`、`name`、`singer[]`、`album{mid,name}`、`interval`、`file`）。`data.data.song[]` 只有排名摘要，不用。
+- **单页最多 100 首**：热歌榜 `totalNum=299`，`offset=0/100` 各 100 首、`offset=280` 返回 19 首。
+- 下载目录 `<输出目录>/QQ - <榜单名>/`，不带日期：重复运行即同步（已存在 / 已在存档中的跳过）。
+
 ## 4. 链接验证 probe
 
 `misc.py` `AudioLinkTester.test`：

@@ -238,6 +238,40 @@ pub struct SingerHit {
     pub song_num: u64,
 }
 
+/// 排行榜。
+#[derive(Debug, Clone, Serialize)]
+pub struct Chart {
+    /// 音源内的标识：QQ 为 topId，网易为榜单（歌单）id
+    pub id: String,
+    pub name: String,
+    /// 分组：QQ 为巅峰榜 / 地区榜 / 特色榜 / 全球榜，网易为官方榜 / 特色榜
+    pub group: String,
+    /// 更新周期，如「每日更新」「每周四更新」
+    pub update: String,
+    /// 曲目数（未知为 0）
+    pub count: u64,
+}
+
+/// 按名称或 id 找榜单：id 或名称完全一致（不区分大小写）优先；否则名称包含关键词且只有一个时选它。
+/// 有多个候选时返回 Err(候选名称)。
+pub fn find_chart<'a>(charts: &'a [Chart], query: &str) -> Result<&'a Chart, Vec<String>> {
+    let q = query.trim().to_lowercase();
+    if let Some(c) = charts
+        .iter()
+        .find(|c| c.id == q || c.name.to_lowercase() == q)
+    {
+        return Ok(c);
+    }
+    let partial: Vec<&Chart> = charts
+        .iter()
+        .filter(|c| c.name.to_lowercase().contains(&q))
+        .collect();
+    match partial.as_slice() {
+        [one] => Ok(one),
+        many => Err(many.iter().map(|c| c.name.clone()).collect()),
+    }
+}
+
 /// 专辑类型。QQ `albumType` 实测：录音室专辑、EP、Single、演唱会、人声音频；
 /// 网易 `type`/`subType` 实测：专辑/Single + 录音室版/现场版/伴奏版。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, clap::ValueEnum)]
@@ -305,6 +339,32 @@ pub fn main_singer(albums: &[ArtistAlbum]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn find_chart_by_name_or_id() {
+        let c = |id: &str, name: &str| Chart {
+            id: id.into(),
+            name: name.into(),
+            group: String::new(),
+            update: String::new(),
+            count: 0,
+        };
+        let charts = [
+            c("26", "热歌榜"),
+            c("62", "飙升榜"),
+            c("1", "网易云热歌榜"),
+            c("2", "UK榜"),
+        ];
+        assert_eq!(find_chart(&charts, "热歌榜").unwrap().id, "26");
+        assert_eq!(find_chart(&charts, "62").unwrap().name, "飙升榜");
+        assert_eq!(find_chart(&charts, "uk榜").unwrap().id, "2");
+        assert_eq!(find_chart(&charts, "飙升").unwrap().id, "62");
+        assert_eq!(
+            find_chart(&charts, "热歌").unwrap_err(),
+            ["热歌榜", "网易云热歌榜"]
+        );
+        assert!(find_chart(&charts, "不存在").unwrap_err().is_empty());
+    }
 
     #[test]
     fn exact_match_picks_same_name() {

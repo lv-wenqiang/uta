@@ -10,6 +10,7 @@ pub mod qimei;
 pub mod resolve;
 pub mod search;
 pub mod song;
+pub mod toplist;
 
 use anyhow::Result;
 use serde_json::Value;

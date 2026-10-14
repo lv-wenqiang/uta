@@ -7,7 +7,8 @@ use tracing::debug;
 
 use crate::config::Config;
 use crate::model::{
-    Album, AlbumHit, AlbumOrder, ArtistAlbum, ResolveOptions, Resolved, SingerHit, Song, SourceKind,
+    Album, AlbumHit, AlbumOrder, ArtistAlbum, Chart, ResolveOptions, Resolved, SingerHit, Song,
+    SourceKind,
 };
 use crate::{netease, qq};
 
@@ -198,6 +199,25 @@ impl Sources {
                 let id = netease::resolve_id(&self.netease, input, "playlist").await?;
                 let p = netease::music::playlist(&self.netease, &id).await?;
                 Ok((id, p.name, p.songs))
+            }
+        }
+    }
+
+    /// 排行榜列表。
+    pub async fn charts(&self, kind: SourceKind) -> Result<Vec<Chart>> {
+        match kind {
+            SourceKind::Qq => qq::toplist::list(&self.qq).await,
+            SourceKind::Netease => netease::music::toplist(&self.netease).await,
+        }
+    }
+
+    /// 排行榜曲目：返回 (榜单名, 曲目)。网易榜单即歌单。
+    pub async fn chart_songs(&self, kind: SourceKind, id: &str) -> Result<(String, Vec<Song>)> {
+        match kind {
+            SourceKind::Qq => qq::toplist::songs(&self.qq, id).await,
+            SourceKind::Netease => {
+                let p = netease::music::playlist(&self.netease, id).await?;
+                Ok((p.name, p.songs))
             }
         }
     }

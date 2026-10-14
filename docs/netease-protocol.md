@@ -122,6 +122,10 @@ download：流式 GET，不需要 Referer；CDN 支持 Range / ETag，可断点�
   - 只有按发行时间从新到旧这一种顺序。
   - `type` 有：专辑 / Single / EP；`subType` 有：录音室版 / 现场版 / 伴奏版。
   - 不存在的歌手返回 `code=404`。
+- **排行榜**（实测 2026-10-14）：`GET https://music.163.com/api/toplist`，取 `list[]`（64 个）：
+  `id`、`name`、`updateFrequency`（「每日更新」「刚刚更新」）、`trackCount`、`description`。
+  - 有 `ToplistType`（`S` 飙升 / `N` 新歌 / `O` 原创 / `H` 热歌）的是官方榜，其余为 `null`，Rust 版归为特色榜。
+  - 榜单 `id` 就是歌单 id，曲目按上面的歌单接口取。
 
 ## 6. 链接
 
