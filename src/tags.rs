@@ -91,6 +91,30 @@ async fn fetch_cover(client: &reqwest::Client, url: &str) -> Result<Cover> {
     Ok(Cover { data, mime })
 }
 
+/// 目录封面：已有 `cover.*` / `folder.*` 图片时不写；返回写入的文件路径。
+pub async fn save_folder_cover(dir: &Path, cover: &Cover) -> Result<Option<std::path::PathBuf>> {
+    for stem in ["cover", "folder"] {
+        for ext in ["jpg", "jpeg", "png"] {
+            if tokio::fs::try_exists(dir.join(format!("{stem}.{ext}")))
+                .await
+                .unwrap_or(false)
+            {
+                return Ok(None);
+            }
+        }
+    }
+    let ext = if cover.mime == MimeType::Png {
+        "png"
+    } else {
+        "jpg"
+    };
+    let path = dir.join(format!("cover.{ext}"));
+    tokio::fs::write(&path, &cover.data)
+        .await
+        .with_context(|| format!("无法写入 {}", path.display()))?;
+    Ok(Some(path))
+}
+
 /// 要写入的内容。
 #[derive(Clone, Copy)]
 pub struct TagData<'a> {
@@ -624,6 +648,22 @@ mod tests {
         assert_eq!(vc.vendor(), "qq");
         assert_eq!(vc.get("ALBUM"), Some("十一月的萧邦"));
         assert_eq!(file.pictures().len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn folder_cover_written_once() {
+        let dir = std::env::temp_dir().join(format!("uta-folder-cover-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let c = cover();
+        let p = save_folder_cover(&dir, &c).await.unwrap().unwrap();
+        assert_eq!(p, dir.join("cover.jpg"));
+        assert_eq!(std::fs::read(&p).unwrap(), c.data);
+        // 已有封面时不覆盖
+        assert!(save_folder_cover(&dir, &c).await.unwrap().is_none());
+        std::fs::remove_file(&p).unwrap();
+        std::fs::write(dir.join("folder.png"), b"x").unwrap();
+        assert!(save_folder_cover(&dir, &c).await.unwrap().is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

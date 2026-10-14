@@ -28,6 +28,7 @@ use tracing_subscriber::EnvFilter;
 use config::{Config, Defaults, expand_home};
 use download::{Item, Outcome, download_all, part_path, plan_paths};
 use model::{Level, ResolveOptions, Song, SourceKind};
+use tags::CoverCache;
 
 use model::{AlbumHit, AlbumKind, AlbumOrder, ArtistAlbum, SingerHit};
 use source::Sources;
@@ -503,14 +504,24 @@ fn multi_select(labels: Vec<String>, defaults: &[usize]) -> Result<Vec<usize>> {
 }
 
 /// 下载并打印汇总；有失败时返回 false。Ctrl-C 时保留未完成的 `.part`（可续传）并以 130 退出。
+/// `folder_cover`：专辑下载时在目录里另存一张 `cover.jpg`。
 async fn download_and_report(
     sources: &Sources,
     items: &[Item],
     settings: &Settings,
+    folder_cover: bool,
 ) -> Result<bool> {
     let client = build_download_client()?;
+    let covers = CoverCache::default();
     let paths = plan_paths(items, &settings.output, &settings.naming);
-    let download = download_all(&client, sources, items, &paths, settings.download_jobs);
+    let download = download_all(
+        &client,
+        sources,
+        &covers,
+        items,
+        &paths,
+        settings.download_jobs,
+    );
     let outcomes = tokio::select! {
         r = download => r?,
         _ = tokio::signal::ctrl_c() => {
@@ -527,6 +538,16 @@ async fn download_and_report(
             std::process::exit(130);
         }
     };
+    if folder_cover {
+        let written =
+            download::write_folder_covers(&sources.client, &covers, items, &paths, &outcomes).await;
+        for p in written {
+            eprintln!(
+                "✔ 专辑封面 {}",
+                p.file_name().unwrap_or_default().to_string_lossy()
+            );
+        }
+    }
     let (mut ok, mut skipped, mut failed) = (0, 0, 0);
     for o in &outcomes {
         match o {
@@ -736,23 +757,35 @@ async fn cmd_search(
         return Ok(true);
     }
     let selected: Vec<Item> = picked.into_iter().map(|i| items[i].clone()).collect();
-    download_and_report(sources, &selected, settings).await
+    download_and_report(sources, &selected, settings, false).await
 }
 
 fn interactive() -> bool {
     std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
 }
 
+/// 歌单 / 专辑 / 榜单共用的选项。
+#[derive(Clone, Copy)]
+struct Pick {
+    /// 只取前 N 首
+    num: Option<u32>,
+    /// 只输出 JSON
+    json: bool,
+    /// 不弹出选择，全部下载
+    yes: bool,
+}
+
 /// 歌单 / 专辑共用：解析 → JSON 或表格 → 选择（默认全选）→ 下载到 `<输出目录>/<子目录>/`。
+/// `album`：是专辑（目录里另存封面）。
 async fn download_collection(
     sources: &Sources,
     mut songs: Vec<Song>,
     subdir: &str,
-    num: Option<u32>,
-    json: bool,
-    yes: bool,
+    pick: Pick,
+    album: bool,
     settings: &Settings,
 ) -> Result<bool> {
+    let Pick { num, json, yes } = pick;
     if let Some(n) = num {
         songs.truncate(n as usize);
     }
@@ -787,15 +820,13 @@ async fn download_collection(
         output: settings.output.join(download::sanitize_filename(subdir)),
         ..settings.clone()
     };
-    download_and_report(sources, &selected, &settings).await
+    download_and_report(sources, &selected, &settings, album).await
 }
 
 async fn cmd_playlist(
     sources: &Sources,
     input: &str,
-    num: Option<u32>,
-    json: bool,
-    yes: bool,
+    pick: Pick,
     settings: &Settings,
 ) -> Result<bool> {
     let kind = source::detect(input).unwrap_or(settings.source());
@@ -806,7 +837,7 @@ async fn cmd_playlist(
         anyhow::bail!("歌单为空");
     }
     // 与 Python 版一致：歌单下载到以歌单名命名的子目录
-    download_collection(sources, songs, &name, num, json, yes, settings).await
+    download_collection(sources, songs, &name, pick, false, settings).await
 }
 
 fn print_album_table(hits: &[AlbumHit]) {
@@ -908,7 +939,8 @@ async fn cmd_album(
     let album = sources.album(&key).await?;
     print_album_header(&album);
     let subdir = album.dir_name();
-    download_collection(sources, album.songs, &subdir, num, json, yes, settings).await
+    let pick = Pick { num, json, yes };
+    download_collection(sources, album.songs, &subdir, pick, true, settings).await
 }
 
 /// 提示命令里的音源参数（默认音源 QQ 不需要写）。
@@ -1110,7 +1142,12 @@ async fn cmd_artist(sources: &Sources, a: ArtistArgs<'_>, settings: &Settings) -
                 .await?;
             print_album_header(&album);
             let subdir = album.dir_name();
-            download_collection(sources, album.songs, &subdir, None, false, true, settings).await
+            let pick = Pick {
+                num: None,
+                json: false,
+                yes: true,
+            };
+            download_collection(sources, album.songs, &subdir, pick, true, settings).await
         }
         .await;
         match r {
@@ -1188,7 +1225,7 @@ async fn cmd_get(sources: &Sources, mids: &[String], settings: &Settings) -> Res
         return Ok(false);
     }
     print_table(&items, 0);
-    Ok(download_and_report(sources, &items, settings).await? && all_ok)
+    Ok(download_and_report(sources, &items, settings, false).await? && all_ok)
 }
 
 fn cmd_config(action: &ConfigAction, explicit: Option<&Path>) -> Result<bool> {
@@ -1286,7 +1323,12 @@ async fn run(cli: Cli) -> Result<bool> {
             common,
         } => {
             let settings = common.settings(&defaults)?.single("playlist")?;
-            cmd_playlist(&sources, playlist, *num, *json, *yes, &settings).await
+            let pick = Pick {
+                num: *num,
+                json: *json,
+                yes: *yes,
+            };
+            cmd_playlist(&sources, playlist, pick, &settings).await
         }
         Command::Album {
             query,

@@ -393,6 +393,7 @@ fn extras(lrc: bool, tags: &Written) -> String {
 pub async fn download_all(
     client: &reqwest::Client,
     sources: &Sources,
+    covers: &CoverCache,
     items: &[Item],
     paths: &[PathBuf],
     jobs: usize,
@@ -403,7 +404,6 @@ pub async fn download_all(
             .await
             .with_context(|| format!("无法创建输出目录 {}", dir.display()))?;
     }
-    let covers = CoverCache::default();
 
     let mp = MultiProgress::new();
     let total = mp.add(ProgressBar::new(items.len() as u64));
@@ -434,7 +434,6 @@ pub async fn download_all(
             let bar_style = &bar_style;
             let total = &total;
             let report = &report;
-            let covers = &covers;
             async move {
                 let pb = mp.insert_before(total, ProgressBar::new(0));
                 pb.set_style(bar_style.clone());
@@ -465,6 +464,34 @@ pub async fn download_all(
     total.finish_and_clear();
     results.sort_by_key(|(i, _)| *i);
     Ok(results.into_iter().map(|(_, o)| o).collect())
+}
+
+/// 专辑下载后在每个输出目录写一张 `cover.jpg`（同目录取第一首没失败的歌的封面）；
+/// 返回写入的文件。
+pub async fn write_folder_covers(
+    client: &reqwest::Client,
+    covers: &CoverCache,
+    items: &[Item],
+    paths: &[PathBuf],
+    outcomes: &[Outcome],
+) -> Vec<PathBuf> {
+    let mut seen = HashSet::new();
+    let mut written = Vec::new();
+    for ((item, path), outcome) in items.iter().zip(paths).zip(outcomes) {
+        let Some(dir) = path.parent() else { continue };
+        if matches!(outcome, Outcome::Failed(_)) || !seen.insert(dir) {
+            continue;
+        }
+        let Some(cover) = covers.get(client, &item.song).await else {
+            continue;
+        };
+        match tags::save_folder_cover(dir, &cover).await {
+            Ok(Some(p)) => written.push(p),
+            Ok(None) => {}
+            Err(e) => warn!("{e:#}"),
+        }
+    }
+    written
 }
 
 #[cfg(test)]
