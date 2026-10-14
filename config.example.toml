@@ -36,3 +36,6 @@ url = "https://dm.jfjt.cc/Song_V1"
 # 字段为空时连同两侧的分隔符一起省略。命令行 --name 会同时覆盖下面两项。
 # name = "{title} - {artist}"                  # 单曲（搜索、get、歌单、排行榜）
 # album_name = "{track:02}. {title} - {artist}" # 专辑 / 歌手下载（带曲序）
+# 下载存档：记录下载过的歌（每行 "qq <id>" / "netease <id>"），下次直接跳过，文件被改名、移走也不会重下。
+# 命令行 --archive <文件> 临时指定，--no-archive 本次不用。
+# archive = "~/.local/share/uta/archive.txt"

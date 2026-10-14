@@ -13,6 +13,7 @@ use serde::Serialize;
 use tokio::io::{AsyncWriteExt, BufWriter};
 use tracing::{debug, warn};
 
+use crate::archive::Archive;
 use crate::model::{Resolved, Song};
 use crate::naming::Naming;
 use crate::source::Sources;
@@ -394,6 +395,7 @@ pub async fn download_all(
     client: &reqwest::Client,
     sources: &Sources,
     covers: &CoverCache,
+    archive: Option<&Archive>,
     items: &[Item],
     paths: &[PathBuf],
     jobs: usize,
@@ -439,6 +441,13 @@ pub async fn download_all(
                 pb.set_style(bar_style.clone());
                 pb.set_message(short_name(&item.song));
                 let outcome = download_one(client, sources, covers, item, path, &pb).await;
+                // 跨音源补链的歌记的是原歌曲（下次遇到的也是它）
+                if let Some(a) = archive
+                    && !matches!(outcome, Outcome::Failed(_))
+                    && let Err(e) = a.record(&item.song)
+                {
+                    warn!("{e:#}");
+                }
                 pb.finish_and_clear();
                 mp.remove(&pb);
                 total.inc(1);

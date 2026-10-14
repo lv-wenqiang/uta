@@ -38,6 +38,8 @@ pub struct Defaults {
     pub name: Option<String>,
     /// 文件名模板（专辑 / 歌手下载等带曲序的歌）
     pub album_name: Option<String>,
+    /// 下载存档文件，支持 `~/` 开头；不配置则不用存档
+    pub archive: Option<String>,
 }
 
 fn one_or_many<'de, D>(d: D) -> std::result::Result<Option<Vec<SourceKind>>, D::Error>

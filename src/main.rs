@@ -1,3 +1,4 @@
+mod archive;
 mod config;
 mod doctor;
 mod download;
@@ -86,6 +87,12 @@ struct CommonArgs {
     /// [默认: "{title} - {artist}"，专辑 / 歌手下载为 "{track:02}. {title} - {artist}"]
     #[arg(long, value_name = "TEMPLATE")]
     name: Option<String>,
+    /// 下载存档：记录下载过的歌，下次直接跳过 [默认: 配置 [defaults] archive，未配置则不用]
+    #[arg(long, value_name = "FILE", conflicts_with = "no_archive")]
+    archive: Option<PathBuf>,
+    /// 本次不使用下载存档（不跳过、也不记录）
+    #[arg(long)]
+    no_archive: bool,
 }
 
 /// 合并命令行、配置文件 `[defaults]`、内置默认值后的最终设置。
@@ -100,6 +107,7 @@ struct Settings {
     jobs: usize,
     download_jobs: usize,
     naming: naming::Naming,
+    archive: Option<std::sync::Arc<archive::Archive>>,
 }
 
 #[derive(Subcommand)]
@@ -348,6 +356,14 @@ impl CommonArgs {
             jobs: self.jobs.or(d.jobs).unwrap_or(8) as usize,
             download_jobs: self.download_jobs.or(d.download_jobs).unwrap_or(4) as usize,
             naming: self.naming(d)?,
+            archive: match (&self.archive, &d.archive) {
+                _ if self.no_archive => None,
+                (Some(p), _) => Some(p.clone()),
+                (None, Some(p)) => Some(expand_home(p)),
+                (None, None) => None,
+            }
+            .map(|p| archive::Archive::load(&p).map(std::sync::Arc::new))
+            .transpose()?,
         })
     }
 
@@ -369,6 +385,26 @@ impl CommonArgs {
 }
 
 impl Settings {
+    /// 去掉下载存档里已有的歌（未启用存档时原样返回）。
+    fn skip_archived(&self, songs: Vec<Song>) -> Vec<Song> {
+        let Some(a) = &self.archive else {
+            return songs;
+        };
+        let (kept, skipped) = a.filter(songs);
+        if skipped > 0 {
+            eprintln!("{skipped} 首已在下载存档中，跳过（--no-archive 可忽略存档）");
+        }
+        kept
+    }
+
+    /// `--json` 只输出结果：不按存档过滤。
+    fn without_archive(&self) -> Settings {
+        Settings {
+            archive: None,
+            ..self.clone()
+        }
+    }
+
     /// 主音源（非 search 命令只用它）。
     fn source(&self) -> SourceKind {
         self.sources[0]
@@ -518,6 +554,7 @@ async fn download_and_report(
         &client,
         sources,
         &covers,
+        settings.archive.as_deref(),
         items,
         &paths,
         settings.download_jobs,
@@ -655,6 +692,14 @@ async fn search_page(
     } else {
         eprintln!("{what} {found} 首");
     }
+    let songs = q.settings.skip_archived(songs);
+    if songs.is_empty() {
+        return Ok(SearchPage {
+            items: vec![],
+            found,
+            more,
+        });
+    }
     // 多音源搜索已经互补，不再额外补链
     let fallback = q.settings.fallback && !multi;
     let mut items = resolve_all(sources, songs, q.settings.opts, q.settings.jobs, fallback).await;
@@ -677,6 +722,13 @@ async fn cmd_search(
     no_merge: bool,
     settings: &Settings,
 ) -> Result<bool> {
+    let no_archive;
+    let settings = if json {
+        no_archive = settings.without_archive();
+        &no_archive
+    } else {
+        settings
+    };
     let q = SearchQuery {
         keyword,
         num,
@@ -788,6 +840,13 @@ async fn download_collection(
     let Pick { num, json, yes } = pick;
     if let Some(n) = num {
         songs.truncate(n as usize);
+    }
+    if !json {
+        songs = settings.skip_archived(songs);
+        if songs.is_empty() {
+            eprintln!("没有需要下载的歌曲");
+            return Ok(true);
+        }
     }
     let items = resolve_all(
         sources,
@@ -1216,6 +1275,10 @@ async fn cmd_get(sources: &Sources, mids: &[String], settings: &Settings) -> Res
     if songs.is_empty() {
         anyhow::bail!("没有可下载的歌曲");
     }
+    let songs = settings.skip_archived(songs);
+    if songs.is_empty() {
+        return Ok(all_ok);
+    }
     let wanted = songs.len();
     let items = resolve_all(sources, songs, opts, settings.jobs, settings.fallback).await;
     if items.len() < wanted {
@@ -1630,6 +1693,31 @@ mod tests {
         assert_eq!(s.output, PathBuf::from("."));
         assert_eq!((s.jobs, s.download_jobs), (8, 4));
         assert_eq!(s.naming, naming::Naming::default());
+        assert!(s.archive.is_none());
+    }
+
+    #[test]
+    fn archive_settings() {
+        let tmp = std::env::temp_dir().join(format!("uta-arch-set-{}", std::process::id()));
+        let d = Defaults {
+            archive: Some(tmp.join("a.txt").display().to_string()),
+            ..Defaults::default()
+        };
+        assert!(get_args(&[]).settings(&d).unwrap().archive.is_some());
+        assert!(
+            get_args(&["--no-archive"])
+                .settings(&d)
+                .unwrap()
+                .archive
+                .is_none()
+        );
+        let b = tmp.join("b.txt").display().to_string();
+        let s = get_args(&["--archive", &b])
+            .settings(&Defaults::default())
+            .unwrap();
+        assert!(s.archive.is_some());
+        assert!(s.without_archive().archive.is_none());
+        assert!(Cli::try_parse_from(["uta", "get", "m", "--archive", &b, "--no-archive"]).is_err());
     }
 
     #[test]
@@ -1642,6 +1730,7 @@ mod tests {
             download_jobs: Some(2),
             name: Some("{artist} - {title}".into()),
             album_name: None,
+            archive: None,
         };
         let s = get_args(&[]).settings(&d).unwrap();
         assert_eq!(s.naming.single, "{artist} - {title}");
