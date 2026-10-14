@@ -372,7 +372,7 @@ async fn download_one(
 }
 
 /// 汇报行的附加说明，如"（.lrc、内嵌歌词、封面）"。
-fn extras(lrc: bool, tags: &Written) -> String {
+pub fn extras(lrc: bool, tags: &Written) -> String {
     let parts: Vec<&str> = [
         (lrc, ".lrc"),
         (tags.lyric, "内嵌歌词"),

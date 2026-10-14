@@ -11,6 +11,7 @@ mod net;
 mod netease;
 mod probe;
 mod qq;
+mod retag;
 mod source;
 mod tags;
 
@@ -215,6 +216,27 @@ enum Command {
         yes: bool,
         #[command(flatten)]
         common: CommonArgs,
+    },
+    /// 给已有的音频文件补标签、封面、内嵌歌词与 .lrc（按标签或文件名「歌名 - 歌手」搜索匹配；已有字段不覆盖）
+    Tag {
+        /// 音频文件或目录（目录递归查找 flac / mp3 / m4a / ogg）
+        #[arg(required = true, value_name = "PATH")]
+        paths: Vec<PathBuf>,
+        /// 到哪些音源匹配，按顺序尝试（逗号分隔，如 -s qq,163）[默认: [defaults] source，未配置为 qq]
+        #[arg(
+            short = 's',
+            long,
+            value_enum,
+            value_delimiter = ',',
+            value_name = "SOURCE"
+        )]
+        source: Vec<SourceKind>,
+        /// 只显示每个文件匹配到哪首歌，不写入
+        #[arg(long)]
+        dry_run: bool,
+        /// 并发数 [默认: 4]
+        #[arg(short = 'j', long, value_parser = clap::value_parser!(u16).range(1..=16))]
+        jobs: Option<u16>,
     },
     /// 检查各音源的搜索、歌词与每个取链接口是否可用
     Doctor {
@@ -1452,6 +1474,81 @@ async fn cmd_get(
     Ok(download_and_report(sources, &items, settings, false).await? && all_ok)
 }
 
+async fn cmd_tag(
+    sources: &Sources,
+    paths: &[PathBuf],
+    kinds: &[SourceKind],
+    dry_run: bool,
+    jobs: usize,
+) -> Result<bool> {
+    let files = retag::collect_files(paths)?;
+    if files.is_empty() {
+        anyhow::bail!("没有找到音频文件（支持 flac / mp3 / m4a / ogg）");
+    }
+    let names: Vec<&str> = kinds.iter().map(|k| k.label()).collect();
+    eprintln!(
+        "共 {} 个文件，到 {} 匹配{}…",
+        files.len(),
+        names.join("、"),
+        if dry_run {
+            "（--dry-run，不写入）"
+        } else {
+            ""
+        }
+    );
+    let opts = retag::Options {
+        kinds,
+        dry_run,
+        jobs,
+    };
+    let base = |p: &Path| {
+        p.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| p.display().to_string())
+    };
+    let found = |s: &Song| {
+        format!(
+            "{} - {}《{}》[{} {}]",
+            s.title,
+            s.singer_text(),
+            s.album,
+            s.source.label(),
+            s.id
+        )
+    };
+    let outcomes = retag::run(sources, &files, &opts, |path, o| {
+        let name = base(path);
+        eprintln!(
+            "{}",
+            match o {
+                retag::Outcome::Tagged { song, .. } if dry_run =>
+                    format!("→ {name}：{}", found(song)),
+                retag::Outcome::Tagged { song, tags, lrc } => {
+                    format!("✔ {name}{} ← {}", download::extras(*lrc, tags), found(song))
+                }
+                retag::Outcome::Complete { song } => {
+                    format!("· {name}（已齐全）← {}", found(song))
+                }
+                retag::Outcome::Unmatched(why) => format!("? {name}：{why}"),
+                retag::Outcome::Failed(e) => format!("✘ {name}：{e:#}"),
+            }
+        );
+    })
+    .await;
+    let (mut tagged, mut complete, mut unmatched, mut failed) = (0, 0, 0, 0);
+    for o in &outcomes {
+        match o {
+            retag::Outcome::Tagged { .. } => tagged += 1,
+            retag::Outcome::Complete { .. } => complete += 1,
+            retag::Outcome::Unmatched(_) => unmatched += 1,
+            retag::Outcome::Failed(_) => failed += 1,
+        }
+    }
+    let first = if dry_run { "匹配" } else { "补全" };
+    eprintln!("完成：{first} {tagged}，已齐全 {complete}，未匹配 {unmatched}，失败 {failed}");
+    Ok(unmatched == 0 && failed == 0)
+}
+
 fn cmd_config(action: &ConfigAction, explicit: Option<&Path>) -> Result<bool> {
     let path = match explicit {
         Some(p) => p.to_path_buf(),
@@ -1497,6 +1594,21 @@ fn error_hint(e: &anyhow::Error) -> Option<&'static str> {
     })
 }
 
+/// doctor / tag 的音源列表：未指定时与其他命令一致，用配置的默认音源，未配置为 QQ；去重保序。
+fn source_list(cli: &[SourceKind], defaults: &Defaults) -> Vec<SourceKind> {
+    let list = if cli.is_empty() {
+        defaults.source.clone().unwrap_or_default()
+    } else {
+        cli.to_vec()
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut kinds: Vec<SourceKind> = list.into_iter().filter(|k| seen.insert(*k)).collect();
+    if kinds.is_empty() {
+        kinds.push(SourceKind::default());
+    }
+    kinds
+}
+
 async fn run(cli: Cli) -> Result<bool> {
     if let Command::Config { action } = &cli.command {
         return cmd_config(action, cli.config.as_deref());
@@ -1507,7 +1619,12 @@ async fn run(cli: Cli) -> Result<bool> {
         return Ok(true);
     }
     let config = Config::load(cli.config.as_deref())?;
-    if !config.vkeys.enabled() && !config.tang.enabled() && !config.netease.any_enabled() {
+    let resolves = !matches!(cli.command, Command::Tag { .. });
+    if resolves
+        && !config.vkeys.enabled()
+        && !config.tang.enabled()
+        && !config.netease.any_enabled()
+    {
         eprintln!(
             "提示：未配置第三方接口（见 config.example.toml），只能使用官方接口，通常拿不到无损。"
         );
@@ -1615,18 +1732,18 @@ async fn run(cli: Cli) -> Result<bool> {
             };
             cmd_chart(&sources, chart.as_deref(), pick, &settings).await
         }
+        Command::Tag {
+            paths,
+            source,
+            dry_run,
+            jobs,
+        } => {
+            let kinds = source_list(source, &defaults);
+            let jobs = jobs.unwrap_or(4) as usize;
+            cmd_tag(&sources, paths, &kinds, *dry_run, jobs).await
+        }
         Command::Doctor { source } => {
-            // 未指定时与其他命令一致：配置的默认音源，未配置为 QQ
-            let list = if source.is_empty() {
-                defaults.source.clone().unwrap_or_default()
-            } else {
-                source.clone()
-            };
-            let mut seen = std::collections::HashSet::new();
-            let mut kinds: Vec<SourceKind> = list.into_iter().filter(|k| seen.insert(*k)).collect();
-            if kinds.is_empty() {
-                kinds.push(SourceKind::default());
-            }
+            let kinds = source_list(source, &defaults);
             Ok(doctor::run(&sources, &kinds).await)
         }
         Command::Config { .. } | Command::Completions { .. } => unreachable!("已在前面处理"),

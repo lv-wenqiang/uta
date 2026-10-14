@@ -266,6 +266,30 @@ fn open(path: &Path) -> Result<TaggedFile> {
     Ok(Probe::open(path)?.guess_file_type()?.read()?)
 }
 
+/// 已有文件的基本信息（`uta tag` 用来匹配歌曲）。
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct FileInfo {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    /// 时长（秒），未知为 0
+    pub duration: u64,
+}
+
+/// 读取标题、歌手与时长。同步函数。
+pub fn read_info(path: &Path) -> Result<FileInfo> {
+    use lofty::file::TaggedFileExt;
+    let f = open(path).context("无法解析音频文件")?;
+    let tag = f.primary_tag().or_else(|| f.first_tag());
+    let get = |v: Option<std::borrow::Cow<'_, str>>| {
+        v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    };
+    Ok(FileInfo {
+        title: tag.and_then(|t| get(t.title())),
+        artist: tag.and_then(|t| get(t.artist())),
+        duration: f.properties().duration().as_secs(),
+    })
+}
+
 /// 文件能否被 lofty 解析。
 pub fn readable(path: &Path) -> bool {
     open(path).is_ok()

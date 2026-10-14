@@ -1,0 +1,354 @@
+//! `uta tag`：给已有的音频文件补标签、封面、内嵌歌词与 `.lrc`。
+//!
+//! 从文件标签（缺失时从文件名 `[曲序. ]歌名 - 歌手`）取歌名、歌手，到音源搜索；
+//! 歌名一致、歌手一致（已知时）、时长相差不超过 5 秒（双方都已知时）才算匹配，否则跳过并报告。
+//! 已有的标签字段不覆盖（与下载时一致），`.lrc` 已存在也不覆盖。
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use futures::{StreamExt, stream};
+use tracing::debug;
+
+use crate::merge;
+use crate::model::{Song, SourceKind};
+use crate::source::Sources;
+use crate::tags::{self, CoverCache, FileInfo, TagData, Written};
+
+/// 支持的扩展名（小写）。
+const EXTS: &[&str] = &["flac", "mp3", "m4a", "ogg"];
+/// 每次搜索取的条数。
+const SEARCH_LIMIT: usize = 5;
+
+/// 展开命令行给出的文件与目录（目录递归），只保留支持的音频文件，按路径排序去重。
+pub fn collect_files(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    for p in inputs {
+        let meta = std::fs::metadata(p).with_context(|| format!("无法访问 {}", p.display()))?;
+        if meta.is_dir() {
+            walk(p, &mut out)?;
+        } else {
+            out.push(p.clone());
+        }
+    }
+    out.retain(|p| is_audio(p));
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
+fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+    let entries =
+        std::fs::read_dir(dir).with_context(|| format!("无法读取目录 {}", dir.display()))?;
+    for e in entries {
+        let e = e?;
+        let ty = e.file_type()?;
+        if ty.is_dir() {
+            walk(&e.path(), out)?;
+        } else if ty.is_file() {
+            out.push(e.path());
+        }
+    }
+    Ok(())
+}
+
+fn is_audio(p: &Path) -> bool {
+    p.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| EXTS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// 从文件名取 (歌名, 歌手)：去掉 `01. ` / `01 - ` 这类曲序前缀，按最后一个 ` - ` 拆分。
+pub fn parse_file_name(path: &Path) -> (String, Option<String>) {
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let rest = strip_track_prefix(stem.trim());
+    match rest.rsplit_once(" - ") {
+        Some((t, a)) if !t.trim().is_empty() && !a.trim().is_empty() => {
+            (t.trim().to_string(), Some(a.trim().to_string()))
+        }
+        _ => (rest.trim().to_string(), None),
+    }
+}
+
+/// `01. 歌名`、`1 - 歌名`、`01_歌名` → `歌名`；纯数字开头但后面没有分隔符的（如 `1989`）不动。
+fn strip_track_prefix(s: &str) -> &str {
+    let digits = s.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 || digits > 3 {
+        return s;
+    }
+    let after = &s[digits..];
+    let trimmed = after.trim_start_matches(['.', '-', '_', ' ']);
+    // 至少要有一个分隔符，且后面还有内容
+    if trimmed.len() < after.len() && !trimmed.is_empty() {
+        trimmed
+    } else {
+        s
+    }
+}
+
+/// 要搜索的歌名与歌手：标签优先，缺失时用文件名。
+pub fn query_for(path: &Path, info: &FileInfo) -> (String, Option<String>) {
+    let (name_title, name_artist) = parse_file_name(path);
+    let title = info.title.clone().unwrap_or(name_title);
+    let artist = info.artist.clone().or(name_artist);
+    (title, artist)
+}
+
+/// 搜索结果是否就是这个文件：歌名、歌手（已知时）一致，时长相差不超过 5 秒（双方都已知时）。
+pub fn is_match(song: &Song, title: &str, artist: Option<&str>, duration: u64) -> bool {
+    merge::matches_query(song, title, artist)
+        && (duration == 0 || song.interval == 0 || song.interval.abs_diff(duration) <= 5)
+}
+
+/// 单个文件的处理结果。
+#[derive(Debug)]
+pub enum Outcome {
+    /// 补了东西（或 dry-run 时找到匹配）
+    Tagged {
+        song: Song,
+        tags: Written,
+        lrc: bool,
+    },
+    /// 匹配上了，但标签与 .lrc 都已齐全
+    Complete {
+        song: Song,
+    },
+    /// 没有确定的匹配
+    Unmatched(String),
+    Failed(anyhow::Error),
+}
+
+pub struct Options<'a> {
+    pub kinds: &'a [SourceKind],
+    pub dry_run: bool,
+    pub jobs: usize,
+}
+
+async fn find(
+    sources: &Sources,
+    kinds: &[SourceKind],
+    title: &str,
+    artist: Option<&str>,
+    duration: u64,
+) -> Result<Option<Song>> {
+    let query = match artist {
+        Some(a) => format!("{title} {a}"),
+        None => title.to_string(),
+    };
+    let mut last_err = None;
+    for &kind in kinds {
+        match sources.search(kind, &query, 0, SEARCH_LIMIT).await {
+            Ok(hits) => {
+                if let Some(s) = hits
+                    .into_iter()
+                    .find(|s| is_match(s, title, artist, duration))
+                {
+                    return Ok(Some(s));
+                }
+            }
+            Err(e) => {
+                debug!(%kind, query, "搜索失败: {e:#}");
+                last_err = Some(e);
+            }
+        }
+    }
+    match last_err {
+        // 所有音源都搜索失败才算错误
+        Some(e) if kinds.len() == 1 => Err(e),
+        _ => Ok(None),
+    }
+}
+
+async fn tag_one(
+    sources: &Sources,
+    covers: &CoverCache,
+    path: &Path,
+    opts: &Options<'_>,
+) -> Outcome {
+    let p = path.to_path_buf();
+    let info = match tokio::task::spawn_blocking(move || tags::read_info(&p)).await {
+        Ok(Ok(i)) => i,
+        Ok(Err(e)) => return Outcome::Failed(e),
+        Err(e) => return Outcome::Failed(anyhow::anyhow!("读取任务异常退出：{e}")),
+    };
+    let (title, artist) = query_for(path, &info);
+    if title.is_empty() {
+        return Outcome::Unmatched("标签和文件名里都没有歌名".into());
+    }
+    let song = match find(
+        sources,
+        opts.kinds,
+        &title,
+        artist.as_deref(),
+        info.duration,
+    )
+    .await
+    {
+        Ok(Some(s)) => s,
+        Ok(None) => {
+            let who = artist.map(|a| format!(" - {a}")).unwrap_or_default();
+            return Outcome::Unmatched(format!(
+                "没有歌名、歌手、时长都对得上的结果（{title}{who}）"
+            ));
+        }
+        Err(e) => return Outcome::Failed(e.context("搜索失败")),
+    };
+    if opts.dry_run {
+        return Outcome::Tagged {
+            song,
+            tags: Written::default(),
+            lrc: false,
+        };
+    }
+    let lrc_path = path.with_extension("lrc");
+    let lrc_exists = tokio::fs::try_exists(&lrc_path).await.unwrap_or(false);
+    let (lyric, cover) = tokio::join!(sources.lyric(&song), covers.get(&sources.client, &song));
+    let lyric = lyric.unwrap_or_else(|e| {
+        debug!(id = %song.id, "获取歌词失败: {e:#}");
+        None
+    });
+    let (p, s, l) = (path.to_path_buf(), song.clone(), lyric.clone());
+    let written = tokio::task::spawn_blocking(move || {
+        let data = TagData {
+            song: &s,
+            lyric: l.as_deref(),
+            cover: cover.as_deref(),
+        };
+        tags::write_file(&p, &data)
+    })
+    .await;
+    let tags = match written {
+        Ok(Ok(w)) => w,
+        Ok(Err(e)) => return Outcome::Failed(e),
+        Err(e) => return Outcome::Failed(anyhow::anyhow!("标签任务异常退出：{e}")),
+    };
+    let lrc = match &lyric {
+        Some(text) if !lrc_exists => match tokio::fs::write(&lrc_path, format!("{text}\n")).await {
+            Ok(()) => true,
+            Err(e) => {
+                return Outcome::Failed(anyhow::anyhow!("写入 {} 失败：{e}", lrc_path.display()));
+            }
+        },
+        _ => false,
+    };
+    if tags == Written::default() && !lrc {
+        Outcome::Complete { song }
+    } else {
+        Outcome::Tagged { song, tags, lrc }
+    }
+}
+
+/// 并发处理，返回与输入同序的结果；每完成一个调用 `report`。
+pub async fn run(
+    sources: &Sources,
+    files: &[PathBuf],
+    opts: &Options<'_>,
+    report: impl Fn(&Path, &Outcome),
+) -> Vec<Outcome> {
+    let covers = CoverCache::default();
+    let mut results: Vec<(usize, Outcome)> = stream::iter(files.iter().enumerate())
+        .map(|(i, path)| {
+            let covers = &covers;
+            let report = &report;
+            async move {
+                let o = tag_one(sources, covers, path, opts).await;
+                report(path, &o);
+                (i, o)
+            }
+        })
+        .buffer_unordered(opts.jobs.max(1))
+        .collect()
+        .await;
+    results.sort_by_key(|(i, _)| *i);
+    results.into_iter().map(|(_, o)| o).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(s: &str) -> PathBuf {
+        PathBuf::from(s)
+    }
+
+    #[test]
+    fn file_names() {
+        assert_eq!(
+            parse_file_name(&p("/m/晴天 - 周杰伦.flac")),
+            ("晴天".into(), Some("周杰伦".into()))
+        );
+        assert_eq!(
+            parse_file_name(&p("03. 晴天 - 周杰伦.mp3")),
+            ("晴天".into(), Some("周杰伦".into()))
+        );
+        assert_eq!(
+            parse_file_name(&p("1 - 你要的全拿走 - Live - 胡彦斌.mp3")),
+            ("你要的全拿走 - Live".into(), Some("胡彦斌".into()))
+        );
+        assert_eq!(parse_file_name(&p("夜曲.flac")), ("夜曲".into(), None));
+        assert_eq!(parse_file_name(&p("1989.flac")), ("1989".into(), None));
+        assert_eq!(parse_file_name(&p("01_Intro.flac")), ("Intro".into(), None));
+        assert_eq!(
+            parse_file_name(&p("2002年的第一场雪.mp3")),
+            ("2002年的第一场雪".into(), None)
+        );
+    }
+
+    #[test]
+    fn tags_win_over_file_name() {
+        let info = FileInfo {
+            title: Some("晴天".into()),
+            artist: None,
+            duration: 269,
+        };
+        assert_eq!(
+            query_for(&p("x - 周杰伦.flac"), &info),
+            ("晴天".into(), Some("周杰伦".into()))
+        );
+        assert_eq!(
+            query_for(&p("夜曲 - 周杰伦.flac"), &FileInfo::default()),
+            ("夜曲".into(), Some("周杰伦".into()))
+        );
+    }
+
+    #[test]
+    fn matching_checks_duration() {
+        let s = Song {
+            title: "晴天".into(),
+            singers: vec!["周杰伦".into()],
+            interval: 269,
+            ..Song::default()
+        };
+        assert!(is_match(&s, "晴天", Some("周杰伦"), 271));
+        assert!(is_match(&s, "晴天", None, 0));
+        assert!(!is_match(&s, "晴天", Some("周杰伦"), 300));
+        assert!(!is_match(&s, "晴天", Some("陈奕迅"), 269));
+    }
+
+    #[test]
+    fn collects_audio_recursively() {
+        let dir = std::env::temp_dir().join(format!("uta-retag-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("a/b")).unwrap();
+        for f in [
+            "x.flac",
+            "a/y.MP3",
+            "a/b/z.m4a",
+            "a/note.lrc",
+            "a/b/w.flac.part",
+        ] {
+            std::fs::write(dir.join(f), b"").unwrap();
+        }
+        let files = collect_files(&[dir.clone(), dir.join("x.flac")]).unwrap();
+        let rel: Vec<_> = files
+            .iter()
+            .map(|f| f.strip_prefix(&dir).unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(rel, ["a/b/z.m4a", "a/y.MP3", "x.flac"]);
+        assert!(collect_files(&[dir.join("missing")]).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
