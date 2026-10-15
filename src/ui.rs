@@ -35,7 +35,11 @@ where
     for (i, row) in rows.into_iter().enumerate() {
         table.add_row(std::iter::once((start + i + 1).to_string()).chain(row));
     }
-    println!("{table}");
+    if crate::report::to_stdout() {
+        eprintln!("{table}");
+    } else {
+        println!("{table}");
+    }
 }
 
 /// 歌曲（已解析直链）表格。

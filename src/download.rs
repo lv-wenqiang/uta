@@ -448,6 +448,7 @@ pub async fn download_all(
                 {
                     warn!("{e:#}");
                 }
+                crate::report::record_outcome(item, path, &outcome);
                 pb.finish_and_clear();
                 mp.remove(&pb);
                 total.inc(1);

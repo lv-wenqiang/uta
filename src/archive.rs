@@ -79,12 +79,9 @@ impl Archive {
         Ok(())
     }
 
-    /// 去掉存档里已有的歌，返回 (剩下的, 跳过的条数)。
-    pub fn filter(&self, songs: Vec<Song>) -> (Vec<Song>, usize) {
-        let before = songs.len();
-        let kept: Vec<Song> = songs.into_iter().filter(|s| !self.contains(s)).collect();
-        let skipped = before - kept.len();
-        (kept, skipped)
+    /// 去掉存档里已有的歌，返回 (剩下的, 跳过的)。
+    pub fn filter(&self, songs: Vec<Song>) -> (Vec<Song>, Vec<Song>) {
+        songs.into_iter().partition(|s| !self.contains(s))
     }
 }
 
@@ -134,7 +131,8 @@ mod tests {
         );
         let b = Archive::load(&path).unwrap();
         let (kept, skipped) = b.filter(vec![s1, song(SourceKind::Qq, "m2"), s2]);
-        assert_eq!(skipped, 2);
+        assert_eq!(skipped.len(), 2);
+        assert_eq!(skipped[1].source, SourceKind::Netease);
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].id, "m2");
         std::fs::remove_dir_all(&dir).unwrap();

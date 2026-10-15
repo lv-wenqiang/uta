@@ -53,6 +53,8 @@ pub struct Defaults {
     pub archive: Option<String>,
     /// 歌单 / 榜单 / 专辑下载后写 `.m3u8` 播放列表，未配置为 false
     pub m3u: Option<bool>,
+    /// 每次下载后把汇总写成 JSON 的文件（支持 `~/` 开头，`-` 为标准输出）；不配置则不写
+    pub report: Option<String>,
 }
 
 fn one_or_many<'de, D>(d: D) -> std::result::Result<Option<Vec<SourceKind>>, D::Error>

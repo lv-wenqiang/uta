@@ -9,6 +9,7 @@ use crate::archive;
 use crate::config::{Defaults, expand_home};
 use crate::model::{AlbumKind, AlbumOrder, Level, ResolveOptions, Song, SourceKind};
 use crate::naming;
+use crate::report;
 
 #[derive(Parser)]
 #[command(
@@ -74,6 +75,9 @@ pub struct CommonArgs {
     /// 本次不使用下载存档（不跳过、也不记录）
     #[arg(long)]
     pub no_archive: bool,
+    /// 运行结束时把下载汇总写成 JSON（- 为标准输出）[默认: 配置 [defaults] report，未配置则不写]
+    #[arg(long, value_name = "FILE")]
+    pub report: Option<PathBuf>,
 }
 
 /// 合并命令行、配置文件 `[defaults]`、内置默认值后的最终设置。
@@ -334,6 +338,13 @@ impl CommonArgs {
         })
     }
 
+    /// `--report`，未给出时用配置 `[defaults] report`。
+    pub fn report_path(&self, d: &Defaults) -> Option<PathBuf> {
+        self.report
+            .clone()
+            .or_else(|| d.report.as_deref().map(expand_home))
+    }
+
     /// 命令行 `--name` 同时用于单曲与带曲序的歌；配置文件可分别指定。
     pub fn naming(&self, d: &Defaults) -> Result<naming::Naming> {
         if let Some(t) = &self.name {
@@ -358,8 +369,14 @@ impl Settings {
             return songs;
         };
         let (kept, skipped) = a.filter(songs);
-        if skipped > 0 {
-            eprintln!("{skipped} 首已在下载存档中，跳过（--no-archive 可忽略存档）");
+        if !skipped.is_empty() {
+            eprintln!(
+                "{} 首已在下载存档中，跳过（--no-archive 可忽略存档）",
+                skipped.len()
+            );
+        }
+        for s in &skipped {
+            report::record_song(report::Status::Archived, s, None);
         }
         kept
     }
@@ -391,6 +408,21 @@ impl Settings {
     }
 }
 
+/// 本次运行要写的汇总文件：下载类命令的 `--report` / `[defaults] report`；`--json` 时不写。
+pub fn report_path_for(cmd: &Command, d: &Defaults) -> Option<PathBuf> {
+    let (common, json) = match cmd {
+        Command::Search { common, json, .. }
+        | Command::Playlist { common, json, .. }
+        | Command::Album { common, json, .. }
+        | Command::Artist { common, json, .. }
+        | Command::Chart { common, json, .. }
+        | Command::User { common, json, .. } => (common, *json),
+        Command::Get { common, .. } => (common, false),
+        _ => return None,
+    };
+    if json { None } else { common.report_path(d) }
+}
+
 /// 音源列表：命令行没给时用配置的默认音源，都没有则为 QQ；去重保序，至少一个。
 pub fn source_list(cli: &[SourceKind], defaults: &Defaults) -> Vec<SourceKind> {
     let list = if cli.is_empty() {
@@ -418,6 +450,39 @@ mod tests {
             Command::Get { common, .. } => common,
             _ => unreachable!(),
         }
+    }
+
+    #[test]
+    fn report_flag_parses() {
+        let c = get_args(&["--report", "-"]);
+        assert_eq!(c.report.as_deref(), Some(std::path::Path::new("-")));
+        assert_eq!(
+            c.report_path(&Defaults::default()),
+            Some(PathBuf::from("-"))
+        );
+        let d = Defaults {
+            report: Some("/r.json".into()),
+            ..Defaults::default()
+        };
+        assert_eq!(
+            get_args(&[]).report_path(&d),
+            Some(PathBuf::from("/r.json"))
+        );
+        assert_eq!(get_args(&[]).report_path(&Defaults::default()), None);
+    }
+
+    #[test]
+    fn report_not_installed_for_json() {
+        let d = Defaults::default();
+        let cli = Cli::parse_from(["uta", "search", "x", "--json", "--report", "-"]);
+        assert_eq!(report_path_for(&cli.command, &d), None);
+        let cli = Cli::parse_from(["uta", "search", "x", "--report", "-"]);
+        assert_eq!(report_path_for(&cli.command, &d), Some(PathBuf::from("-")));
+        let cli = Cli::parse_from(["uta", "get", "m", "--report", "r.json"]);
+        assert_eq!(
+            report_path_for(&cli.command, &d),
+            Some(PathBuf::from("r.json"))
+        );
     }
 
     #[test]
@@ -627,6 +692,7 @@ mod tests {
             album_name: None,
             archive: None,
             m3u: Some(true),
+            report: None,
         };
         let s = get_args(&[]).settings(&d).unwrap();
         assert!(s.m3u);

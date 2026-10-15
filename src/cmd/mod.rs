@@ -26,6 +26,7 @@ use futures::{StreamExt, stream};
 use crate::cli::Settings;
 use crate::download::{self, Item, Outcome, download_all, part_path, plan_paths};
 use crate::model::{ResolveOptions, Song};
+use crate::report;
 use crate::source::Sources;
 use crate::tags::CoverCache;
 use crate::ui;
@@ -40,12 +41,20 @@ pub async fn resolve_all(
 ) -> Vec<Item> {
     let found = songs.len();
     eprintln!("正在解析 {found} 首的直链（并发 {jobs}）…");
+    let why = if opts.lossless_only {
+        "拿不到无损"
+    } else {
+        "无可用直链"
+    };
     let mut resolved: Vec<(usize, Item)> = stream::iter(songs.into_iter().enumerate())
         .map(|(i, song)| async move {
             let r = match sources.resolve(&song, opts).await {
                 None if fallback => sources.resolve_fallback(&song, opts).await,
                 r => r,
             };
+            if r.is_none() {
+                report::record_song(report::Status::Unresolved, &song, Some(why.into()));
+            }
             r.map(|r| (i, Item::new(song, r)))
         })
         .buffer_unordered(jobs)
@@ -64,11 +73,6 @@ pub async fn resolve_all(
     }
     let dropped = found - resolved.len();
     if dropped > 0 {
-        let why = if opts.lossless_only {
-            "拿不到无损"
-        } else {
-            "无可用直链"
-        };
         eprintln!("{dropped} 首{why}，已忽略");
     }
     resolved.into_iter().map(|(_, it)| it).collect()

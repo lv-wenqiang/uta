@@ -15,6 +15,7 @@ mod net;
 mod netease;
 mod probe;
 mod qq;
+mod report;
 mod retag;
 mod source;
 mod tags;
@@ -94,7 +95,10 @@ async fn run(cli: Cli) -> Result<bool> {
     });
     let sources = Sources::new(net::api_client(&proxy)?, &config, proxy, breakers);
     let defaults = config.defaults;
-    match &cli.command {
+    if let Some(p) = cli::report_path_for(&cli.command, &defaults) {
+        report::install(p);
+    }
+    let result = match &cli.command {
         Command::Search {
             keyword,
             num,
@@ -228,7 +232,12 @@ async fn run(cli: Cli) -> Result<bool> {
             Ok(doctor::run(&sources, &kinds).await)
         }
         Command::Config { .. } | Command::Completions { .. } => unreachable!("已在前面处理"),
+    };
+    // 有失败、Ctrl-C 时也写出已完成的部分
+    if let Err(e) = report::finish() {
+        eprintln!("✘ {e:#}");
     }
+    result
 }
 
 #[tokio::main]
