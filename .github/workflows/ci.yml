@@ -33,6 +33,19 @@ jobs:
       # crate 打包检查：只用 include 列出的文件也能编译（发布到 crates.io 前的保障）
       - run: cargo package --locked
 
+  # 路径分隔符、换行等平台差异只在 Windows 上暴露（v0.3.0 发版时 retag 测试就是这样挂的）
+  windows:
+    name: Windows clippy / test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+
   musl:
     name: musl 静态构建
     runs-on: ubuntu-latest
