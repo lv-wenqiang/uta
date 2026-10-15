@@ -5,8 +5,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tracing::{debug, warn};
 
-use super::Session;
 use super::api::random_guid;
+use super::{Session, TANG_KEY};
 use crate::model::{Level, ProviderCheck, ResolveOptions, Resolved, Song, check_provider};
 use crate::probe::{ProbeResult, accept};
 
@@ -145,11 +145,10 @@ pub fn tang_rate_limited(body: &str) -> bool {
 
 /// 请求 tang：全局并发受限；被限流时退避重试，重试耗尽则熔断（本次运行不再请求）。
 async fn tang_json(session: &Session, mid: &str) -> Option<Value> {
-    use std::sync::atomic::Ordering;
     const ATTEMPTS: u64 = 3;
     let url = session.config.tang.url.trim();
     for attempt in 1..=ATTEMPTS {
-        if session.tang_exhausted.load(Ordering::Relaxed) {
+        if session.breakers.reason(TANG_KEY).is_some() {
             return None;
         }
         let text = {
@@ -181,8 +180,11 @@ async fn tang_json(session: &Session, mid: &str) -> Option<Value> {
         };
     }
     // 只在第一次熔断时提示
-    if !session.tang_exhausted.swap(true, Ordering::Relaxed) {
-        warn!("tang 请求过于频繁，本次运行不再使用 tang（实测约 1 分钟后恢复）");
+    if session
+        .breakers
+        .trip(TANG_KEY, "请求过于频繁", crate::breaker::TTL_QUOTA)
+    {
+        warn!("tang 请求过于频繁，2 分钟内不再使用 tang（实测约 1 分钟后恢复）");
     }
     None
 }
@@ -303,11 +305,9 @@ pub async fn check(session: &Session, paid: &Song, free: &Song) -> Vec<ProviderC
         check_provider("官方", true, via_official(session, free, max)),
     );
     let mut tang = tang;
-    if tang.result.is_none()
-        && session
-            .tang_exhausted
-            .load(std::sync::atomic::Ordering::Relaxed)
-    {
+    if tang.result.is_some() {
+        session.breakers.clear(TANG_KEY);
+    } else if session.breakers.reason(TANG_KEY).is_some() {
         tang.note = Some("请求过于频繁（约 1 分钟后恢复）".into());
     }
     vec![vkeys, tang, official]

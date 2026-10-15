@@ -22,6 +22,8 @@ use crate::config::QqConfig;
 
 /// tang 接口的最大并发请求数。
 pub const TANG_CONCURRENCY: usize = 2;
+/// tang 在熔断表里的键。
+pub const TANG_KEY: &str = "qq.tang";
 
 /// 一次运行共享的上下文：HTTP 客户端、配置、QIMEI36。
 pub struct Session {
@@ -30,8 +32,8 @@ pub struct Session {
     qimei36: Mutex<Option<String>>,
     /// tang 限流：实测并发 8 会返回"请求过于频繁"，串行与并发 2 正常
     pub tang_permits: tokio::sync::Semaphore,
-    /// tang 配额耗尽后置位，本次运行不再请求（熔断）
-    pub tang_exhausted: std::sync::atomic::AtomicBool,
+    /// 第三方接口的熔断状态（tang 配额耗尽；跨运行缓存，见 `breaker`）
+    pub breakers: std::sync::Arc<crate::breaker::Breakers>,
 }
 
 impl Session {
@@ -41,8 +43,14 @@ impl Session {
             config,
             qimei36: Mutex::new(None),
             tang_permits: tokio::sync::Semaphore::new(TANG_CONCURRENCY),
-            tang_exhausted: std::sync::atomic::AtomicBool::new(false),
+            breakers: std::sync::Arc::new(crate::breaker::Breakers::load(None)),
         }
+    }
+
+    /// 使用共享的（跨运行缓存的）熔断表。
+    pub fn with_breakers(mut self, breakers: std::sync::Arc<crate::breaker::Breakers>) -> Self {
+        self.breakers = breakers;
+        self
     }
 
     /// 取 QIMEI36：首次使用时请求一次（失败或未启用 qimei 时用随机值）。

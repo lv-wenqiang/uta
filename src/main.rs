@@ -1,5 +1,6 @@
 mod archive;
 mod batch;
+mod breaker;
 mod cli;
 mod cmd;
 mod config;
@@ -79,7 +80,19 @@ async fn run(cli: Cli) -> Result<bool> {
         Some(p) => net::parse_proxy(p)?,
         None => net::ProxySetting::Env,
     };
-    let sources = Sources::new(net::api_client(&proxy)?, &config, proxy);
+    let breaker_path = breaker::default_path();
+    if cli.reset_breakers
+        && let Some(p) = &breaker_path
+    {
+        let _ = std::fs::remove_file(p);
+    }
+    // doctor 要实测每个接口：不读缓存，但结果写回
+    let breakers = std::sync::Arc::new(if matches!(cli.command, Command::Doctor { .. }) {
+        breaker::Breakers::fresh(breaker_path)
+    } else {
+        breaker::Breakers::load(breaker_path)
+    });
+    let sources = Sources::new(net::api_client(&proxy)?, &config, proxy, breakers);
     let defaults = config.defaults;
     match &cli.command {
         Command::Search {

@@ -3,7 +3,7 @@
 //! 实测 2026-10-09：官方接口免登录时，付费歌（fee=1）返回 code=-110 无链接，
 //! 免费歌（fee=0/8）最高给 exhigh（MP3 320k）。第三方对付费歌也能给出无损及以上，
 //! 链接都是网易官方 CDN（m*.music.126.net），支持 Range/ETag。
-//! 第三方接口上游被风控，或重试后仍超时 / 连不上时熔断，本次运行不再请求。
+//! 第三方接口上游被风控，或重试后仍超时 / 连不上时熔断，一段时间内不再请求（跨运行缓存，见 `breaker`）。
 
 use rand::RngExt;
 use serde_json::{Value, json};
@@ -12,6 +12,7 @@ use tracing::debug;
 use super::Session;
 use super::crypto::eapi_params;
 use super::third_party::{PROVIDERS, Provider, Reply, normalize_level};
+use crate::breaker;
 use crate::model::{Level, ProviderCheck, ResolveOptions, Resolved, Song, check_provider};
 use crate::probe::{ProbeResult, accept};
 
@@ -94,7 +95,7 @@ async fn via_provider(
                 debug!(id = %song.id, via = p.name, "请求失败: {e}");
                 // 重试后仍超时 / 连不上：接口多半整体不可用，别让后面每首歌再等一轮
                 if e.is_timeout() || e.is_connect() {
-                    session.mark_broken(p.name, BROKEN_UNREACHABLE);
+                    session.mark_broken(p.name, BROKEN_UNREACHABLE, breaker::TTL_UNREACHABLE);
                 }
                 return None;
             }
@@ -110,7 +111,7 @@ async fn via_provider(
                 return None;
             }
             Reply::Broken => {
-                session.mark_broken(p.name, BROKEN_VERIFY);
+                session.mark_broken(p.name, BROKEN_VERIFY, breaker::TTL_VERIFY);
                 return None;
             }
         };
@@ -233,7 +234,9 @@ pub async fn check(session: &Session, paid: &Song, free: &Song) -> Vec<ProviderC
     let mut out: Vec<ProviderCheck> = third;
     for (c, p) in out.iter_mut().zip(PROVIDERS) {
         if c.result.is_none() {
-            c.note = session.broken_reason(p.name).map(str::to_string);
+            c.note = session.broken_reason(p.name);
+        } else {
+            session.clear_broken(p.name);
         }
     }
     out.push(official);
@@ -312,7 +315,10 @@ mod tests {
                 .await
                 .is_none()
         );
-        assert_eq!(session.broken_reason("jfjt"), Some(BROKEN_UNREACHABLE));
+        assert_eq!(
+            session.broken_reason("jfjt").as_deref(),
+            Some(BROKEN_UNREACHABLE)
+        );
         assert_eq!(session.broken_reason("chksz"), None);
         // 熔断后直接跳过，不再等超时
         let start = std::time::Instant::now();

@@ -91,11 +91,17 @@ pub fn parse_singer(kind: SourceKind, input: &str) -> Option<String> {
 }
 
 impl Sources {
-    pub fn new(client: reqwest::Client, config: &Config, proxy: crate::net::ProxySetting) -> Self {
+    pub fn new(
+        client: reqwest::Client,
+        config: &Config,
+        proxy: crate::net::ProxySetting,
+        breakers: std::sync::Arc<crate::breaker::Breakers>,
+    ) -> Self {
         Self {
             proxy,
-            qq: qq::Session::new(client.clone(), config.qq()),
-            netease: netease::Session::new(client.clone(), config.netease.clone()),
+            qq: qq::Session::new(client.clone(), config.qq()).with_breakers(breakers.clone()),
+            netease: netease::Session::new(client.clone(), config.netease.clone())
+                .with_breakers(breakers),
             client,
         }
     }

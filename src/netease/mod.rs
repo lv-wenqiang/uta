@@ -18,18 +18,23 @@ use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use tracing::debug;
 
+use crate::breaker::Breakers;
 use crate::config::NeteaseConfig;
 use crate::model::{Song, SourceKind};
 
 /// 网易云音乐的域名（含分享短链 163cn.tv）。
 const HOSTS: &[&str] = &["music.163.com", "163cn.tv"];
 
+fn breaker_key(p: &str) -> String {
+    format!("netease.{p}")
+}
+
 /// 一次运行共享的网易上下文。
 pub struct Session {
     pub client: reqwest::Client,
     pub config: NeteaseConfig,
-    /// 熔断的第三方接口：(接口名, 原因)，本次运行不再请求
-    broken: std::sync::Mutex<Vec<(&'static str, &'static str)>>,
+    /// 第三方接口的熔断状态（跨运行缓存，见 `breaker`）
+    breakers: std::sync::Arc<Breakers>,
 }
 
 impl Session {
@@ -37,23 +42,34 @@ impl Session {
         Self {
             client,
             config,
-            broken: std::sync::Mutex::new(Vec::new()),
+            breakers: std::sync::Arc::new(Breakers::load(None)),
         }
     }
 
-    /// 某个第三方接口被熔断的原因；没熔断返回 None。
-    pub fn broken_reason(&self, p: &str) -> Option<&'static str> {
-        let b = self.broken.lock().expect("熔断锁");
-        b.iter().find(|(n, _)| *n == p).map(|&(_, why)| why)
+    /// 使用共享的（跨运行缓存的）熔断表。
+    pub fn with_breakers(mut self, breakers: std::sync::Arc<Breakers>) -> Self {
+        self.breakers = breakers;
+        self
+    }
+
+    /// 某个第三方接口被熔断的原因（本次运行或缓存中）；没熔断返回 None。
+    pub fn broken_reason(&self, p: &str) -> Option<String> {
+        self.breakers.reason(&breaker_key(p))
     }
 
     /// 熔断某个第三方接口；只在第一次时提示。
-    pub fn mark_broken(&self, p: &'static str, why: &'static str) {
-        let mut b = self.broken.lock().expect("熔断锁");
-        if b.iter().all(|(n, _)| *n != p) {
-            b.push((p, why));
-            tracing::warn!("网易云第三方接口 {p}：{why}，本次运行不再使用");
+    pub fn mark_broken(&self, p: &str, why: &str, ttl: std::time::Duration) {
+        if self.breakers.trip(&breaker_key(p), why, ttl) {
+            tracing::warn!(
+                "网易云第三方接口 {p}：{why}，{} 分钟内不再使用",
+                ttl.as_secs() / 60
+            );
         }
+    }
+
+    /// doctor 实测可用后清除熔断。
+    pub fn clear_broken(&self, p: &str) {
+        self.breakers.clear(&breaker_key(p));
     }
 
     /// POST 表单，返回 JSON；`code != 200` 视为失败。

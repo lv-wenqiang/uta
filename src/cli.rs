@@ -27,6 +27,9 @@ pub struct Cli {
     /// [默认: 配置 [network] proxy，未配置则读 HTTPS_PROXY 等环境变量]
     #[arg(long, global = true, value_name = "URL")]
     pub proxy: Option<String>,
+    /// 清空接口熔断缓存（~/.cache/uta/breakers.json）后再运行
+    #[arg(long, global = true)]
+    pub reset_breakers: bool,
     #[command(subcommand)]
     pub command: Command,
 }
