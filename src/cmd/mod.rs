@@ -87,7 +87,7 @@ pub async fn download_and_report(
     settings: &Settings,
     folder_cover: bool,
 ) -> Result<bool> {
-    let client = crate::net::download_client()?;
+    let client = crate::net::download_client(&sources.proxy)?;
     let covers = CoverCache::default();
     let paths = plan_paths(items, &settings.output, &settings.naming);
     let download = download_all(

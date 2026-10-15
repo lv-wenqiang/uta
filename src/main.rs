@@ -50,9 +50,9 @@ fn error_hint(e: &anyhow::Error) -> Option<&'static str> {
     e.chain().find_map(|c| {
         let re = c.downcast_ref::<reqwest::Error>()?;
         if re.is_timeout() {
-            Some("网络请求超时，请检查网络或代理设置（HTTPS_PROXY 等环境变量）")
+            Some("网络请求超时，请检查网络或代理设置（--proxy、[network] proxy 或 HTTPS_PROXY 等环境变量）")
         } else if re.is_connect() {
-            Some("无法连接服务器，请检查网络或代理设置（HTTPS_PROXY 等环境变量）")
+            Some("无法连接服务器，请检查网络或代理设置（--proxy、[network] proxy 或 HTTPS_PROXY 等环境变量）")
         } else {
             None
         }
@@ -75,7 +75,11 @@ async fn run(cli: Cli) -> Result<bool> {
             "提示：未配置第三方接口（见 config.example.toml），只能使用官方接口，通常拿不到无损。"
         );
     }
-    let sources = Sources::new(net::api_client()?, &config);
+    let proxy = match cli.proxy.as_deref().or(config.network.proxy.as_deref()) {
+        Some(p) => net::parse_proxy(p)?,
+        None => net::ProxySetting::Env,
+    };
+    let sources = Sources::new(net::api_client(&proxy)?, &config, proxy);
     let defaults = config.defaults;
     match &cli.command {
         Command::Search {

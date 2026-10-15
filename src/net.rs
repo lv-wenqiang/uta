@@ -51,23 +51,56 @@ pub async fn send(rb: RequestBuilder) -> reqwest::Result<Response> {
 
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36";
 
-fn client_builder() -> reqwest::ClientBuilder {
-    reqwest::Client::builder()
+/// 代理设置：未配置时沿用环境变量（HTTP(S)_PROXY 等），`none` 完全不用代理。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ProxySetting {
+    #[default]
+    Env,
+    Off,
+    Url(String),
+}
+
+const PROXY_SCHEMES: &[&str] = &["http", "https", "socks5", "socks5h"];
+
+/// 解析 `--proxy` / `[network] proxy`：`none` 或 `scheme://host:port`。
+pub fn parse_proxy(s: &str) -> Result<ProxySetting> {
+    let s = s.trim();
+    if s.eq_ignore_ascii_case("none") {
+        return Ok(ProxySetting::Off);
+    }
+    let scheme_ok = s
+        .split_once("://")
+        .is_some_and(|(sc, _)| PROXY_SCHEMES.contains(&sc.to_ascii_lowercase().as_str()));
+    if scheme_ok && host_of(s).is_some_and(|h| !h.is_empty()) && reqwest::Proxy::all(s).is_ok() {
+        return Ok(ProxySetting::Url(s.to_string()));
+    }
+    anyhow::bail!(
+        "代理地址无效：{s:?}（支持 http / https / socks5 / socks5h，如 socks5h://127.0.0.1:1080；none 表示不用代理）"
+    )
+}
+
+fn client_builder(proxy: &ProxySetting) -> Result<reqwest::ClientBuilder> {
+    let b = reqwest::Client::builder()
         .user_agent(USER_AGENT)
-        .connect_timeout(Duration::from_secs(5))
+        .connect_timeout(Duration::from_secs(5));
+    Ok(match proxy {
+        ProxySetting::Env => b,
+        ProxySetting::Off => b.no_proxy(),
+        ProxySetting::Url(u) => b.proxy(reqwest::Proxy::all(u).context("代理地址无效")?),
+    })
 }
 
 /// 接口请求：连接 5s、总计 15s。
-pub fn api_client() -> Result<reqwest::Client> {
-    client_builder()
+pub fn api_client(proxy: &ProxySetting) -> Result<reqwest::Client> {
+    client_builder(proxy)?
         .timeout(Duration::from_secs(15))
         .build()
         .context("初始化 HTTP 客户端失败")
 }
 
 /// 下载：单首可达 200MB，总时长无法设上限；改为连接 5s + 读取空闲 15s，仍不会无限挂起。
-pub fn download_client() -> Result<reqwest::Client> {
-    client_builder()
+pub fn download_client(proxy: &ProxySetting) -> Result<reqwest::Client> {
+    client_builder(proxy)?
         .read_timeout(Duration::from_secs(15))
         .build()
         .context("初始化下载客户端失败")
@@ -109,6 +142,41 @@ mod tests {
         assert!(!retryable_status(StatusCode::OK));
         assert!(!retryable_status(StatusCode::NOT_FOUND));
         assert!(!retryable_status(StatusCode::FORBIDDEN));
+    }
+
+    #[test]
+    fn proxy_parsing() {
+        assert_eq!(parse_proxy("none").unwrap(), ProxySetting::Off);
+        assert_eq!(parse_proxy(" NONE ").unwrap(), ProxySetting::Off);
+        for ok in [
+            "http://127.0.0.1:7890",
+            "https://p.example:443",
+            "socks5://127.0.0.1:1080",
+            "socks5h://u:p@h:1080",
+        ] {
+            assert_eq!(parse_proxy(ok).unwrap(), ProxySetting::Url(ok.to_string()));
+        }
+        for bad in [
+            "",
+            "127.0.0.1:1080",
+            "ftp://h:21",
+            "socks4://h:1",
+            "http://",
+        ] {
+            assert!(parse_proxy(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn clients_build_with_proxy() {
+        for p in [
+            ProxySetting::Env,
+            ProxySetting::Off,
+            ProxySetting::Url("socks5h://127.0.0.1:1080".into()),
+        ] {
+            api_client(&p).unwrap();
+            download_client(&p).unwrap();
+        }
     }
 
     #[test]

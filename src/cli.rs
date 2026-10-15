@@ -23,6 +23,10 @@ pub struct Cli {
     /// 输出调试日志（-vv 更详细）
     #[arg(short, long, global = true, action = clap::ArgAction::Count)]
     pub verbose: u8,
+    /// 代理：http:// https:// socks5:// socks5h://，none 表示不用代理（包括环境变量）
+    /// [默认: 配置 [network] proxy，未配置则读 HTTPS_PROXY 等环境变量]
+    #[arg(long, global = true, value_name = "URL")]
+    pub proxy: Option<String>,
     #[command(subcommand)]
     pub command: Command,
 }

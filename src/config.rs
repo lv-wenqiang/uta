@@ -19,9 +19,18 @@ pub struct Config {
     pub tang: EndpointConfig,
     pub netease: NeteaseConfig,
     pub defaults: Defaults,
+    pub network: NetworkConfig,
     /// 已移除的 xcvts 接口（已下架）：旧配置里的这一段只提示、不报错。
     #[serde(rename = "xcvts")]
     legacy_xcvts: Option<toml::Value>,
+}
+
+/// 网络设置。
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NetworkConfig {
+    /// 代理，如 `socks5h://127.0.0.1:1080`；`"none"` 不用任何代理；不配置时读环境变量
+    pub proxy: Option<String>,
 }
 
 /// 命令行未指定时使用的默认值。

@@ -18,6 +18,8 @@ pub struct Sources {
     pub client: reqwest::Client,
     pub qq: qq::Session,
     pub netease: netease::Session,
+    /// 下载客户端也用这个代理设置
+    pub proxy: crate::net::ProxySetting,
 }
 
 /// 专辑标识。
@@ -89,8 +91,9 @@ pub fn parse_singer(kind: SourceKind, input: &str) -> Option<String> {
 }
 
 impl Sources {
-    pub fn new(client: reqwest::Client, config: &Config) -> Self {
+    pub fn new(client: reqwest::Client, config: &Config, proxy: crate::net::ProxySetting) -> Self {
         Self {
+            proxy,
             qq: qq::Session::new(client.clone(), config.qq()),
             netease: netease::Session::new(client.clone(), config.netease.clone()),
             client,
