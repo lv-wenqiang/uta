@@ -90,9 +90,9 @@ pub async fn user(
     };
     let picked: Vec<&UserPlaylist> = picked.into_iter().map(|i| &lists[i]).collect();
     let names: Vec<String> = picked.iter().map(|p| p.name.clone()).collect();
-    Ok(download_each(&names, ("个", "歌单"), |k| {
+    download_each(&names, ("个", "歌单"), |k| {
         let id = picked[k].id.clone();
         async move { download_playlist(sources, kind, &id, Pick::ALL, settings).await }
     })
-    .await)
+    .await
 }

@@ -218,9 +218,20 @@ async fn run(cli: Cli) -> Result<bool> {
 async fn main() -> ExitCode {
     let cli = Cli::parse();
     init_logging(cli.verbose);
-    match run(cli).await {
+    // 统一处理 Ctrl-C：tokio 一旦监听过 SIGINT 就不再默认退出，必须在这里兜住。
+    // biased：先让 run 自己处理（下载中会提示保留的 .part 并返回 Cancelled）。
+    let result = tokio::select! {
+        biased;
+        r = run(cli) => r,
+        _ = tokio::signal::ctrl_c() => {
+            eprintln!("\n已取消");
+            Err(cmd::Cancelled.into())
+        }
+    };
+    match result {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
+        Err(e) if e.is::<cmd::Cancelled>() => ExitCode::from(130),
         Err(e) => {
             eprintln!("错误：{e:#}");
             if let Some(hint) = error_hint(&e) {

@@ -159,7 +159,7 @@ pub async fn artist(sources: &Sources, a: ArtistArgs<'_>, settings: &Settings) -
     };
     let picked: Vec<&ArtistAlbum> = picked.into_iter().map(|i| &albums[i]).collect();
     let names: Vec<String> = picked.iter().map(|h| h.name.clone()).collect();
-    Ok(download_each(&names, ("张", "专辑"), |k| {
+    download_each(&names, ("张", "专辑"), |k| {
         let hit = picked[k];
         async move {
             let album = sources
@@ -170,7 +170,7 @@ pub async fn artist(sources: &Sources, a: ArtistArgs<'_>, settings: &Settings) -
             download_collection(sources, album.songs, &subdir, Pick::ALL, true, settings).await
         }
     })
-    .await)
+    .await
 }
 
 /// 歌手热门歌曲 → `<歌手> - 热门歌曲/`。

@@ -74,7 +74,12 @@ pub async fn resolve_all(
     resolved.into_iter().map(|(_, it)| it).collect()
 }
 
-/// 下载并打印汇总；有失败时返回 false。Ctrl-C 时保留未完成的 `.part`（可续传）并以 130 退出。
+/// 用户按了 Ctrl-C：一路向上传到 `main`，以 130 退出（提示已在取消处打印）。
+#[derive(Debug, thiserror::Error)]
+#[error("已取消")]
+pub struct Cancelled;
+
+/// 下载并打印汇总；有失败时返回 false。Ctrl-C 时保留未完成的 `.part`（可续传）并返回 [`Cancelled`]。
 /// `folder_cover`：专辑下载时在目录里另存一张 `cover.jpg`。
 pub async fn download_and_report(
     sources: &Sources,
@@ -107,7 +112,7 @@ pub async fn download_and_report(
             } else {
                 eprintln!("\n已取消");
             }
-            std::process::exit(130);
+            return Err(Cancelled.into());
         }
     };
     if folder_cover {
@@ -135,9 +140,13 @@ pub async fn download_and_report(
     Ok(failed == 0)
 }
 
-/// 逐个下载多个集合（歌手的专辑、用户的歌单），一个失败不影响后面的；最后汇总。没有选中任何一个时只提示。
+/// 逐个下载多个集合（歌手的专辑、用户的歌单），一个失败不影响后面的；最后汇总。没有选中任何一个时只提示；Ctrl-C 时立即停止。
 /// `(量词, 名词)` 如 `("张", "专辑")`。全部成功返回 true。
-pub async fn download_each<F, Fut>(names: &[String], (cl, noun): (&str, &str), mut job: F) -> bool
+pub async fn download_each<F, Fut>(
+    names: &[String],
+    (cl, noun): (&str, &str),
+    mut job: F,
+) -> Result<bool>
 where
     F: FnMut(usize) -> Fut,
     Fut: std::future::Future<Output = Result<bool>>,
@@ -145,7 +154,7 @@ where
     let n = names.len();
     if n == 0 {
         eprintln!("未选择任何{noun}");
-        return true;
+        return Ok(true);
     }
     let mut failed = Vec::new();
     for (k, name) in names.iter().enumerate() {
@@ -153,6 +162,7 @@ where
         match job(k).await {
             Ok(true) => {}
             Ok(false) => failed.push(name.clone()),
+            Err(e) if e.is::<Cancelled>() => return Err(e),
             Err(e) => {
                 eprintln!("✘ 《{name}》：{e:#}");
                 failed.push(name.clone());
@@ -161,7 +171,7 @@ where
     }
     if failed.is_empty() {
         eprintln!("\n全部 {n} {cl}{noun}完成");
-        true
+        Ok(true)
     } else {
         eprintln!(
             "\n{n} {cl}{noun}中 {} {cl}有失败：{}",
@@ -172,6 +182,6 @@ where
                 .collect::<Vec<_>>()
                 .join("、")
         );
-        false
+        Ok(false)
     }
 }
