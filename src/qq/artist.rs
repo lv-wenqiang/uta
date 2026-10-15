@@ -21,63 +21,58 @@ const SONGS_METHOD: &str = "GetSingerSongList";
 /// 实测 num=100 一次返回 100 首。
 const SONGS_PAGE: usize = 100;
 
-impl SingerHit {
-    pub fn from_item(item: &Value) -> Option<SingerHit> {
-        let mid = item
-            .get("singerMID")
+/// 歌手搜索结果的一项（`item_singer`）。
+pub fn singer_from_item(item: &Value) -> Option<SingerHit> {
+    let mid = item
+        .get("singerMID")
+        .and_then(Value::as_str)
+        .filter(|m| !m.is_empty())?
+        .to_string();
+    let n = |k: &str| item.get(k).and_then(Value::as_u64).unwrap_or(0);
+    Some(SingerHit {
+        id: mid,
+        name: item
+            .get("singerName")
             .and_then(Value::as_str)
-            .filter(|m| !m.is_empty())?
-            .to_string();
-        let n = |k: &str| item.get(k).and_then(Value::as_u64).unwrap_or(0);
-        Some(SingerHit {
-            id: mid,
-            name: item
-                .get("singerName")
-                .and_then(Value::as_str)
-                .map(clean_text)
-                .unwrap_or_default(),
-            album_num: n("albumNum"),
-            song_num: n("songNum"),
-        })
+            .map(clean_text)
+            .unwrap_or_default(),
+        album_num: n("albumNum"),
+        song_num: n("songNum"),
+    })
+}
+
+/// `albumType` 文字 → 专辑类型。
+pub fn album_kind(s: &str) -> AlbumKind {
+    match s.trim() {
+        "录音室专辑" => AlbumKind::Studio,
+        "EP" => AlbumKind::Ep,
+        "Single" => AlbumKind::Single,
+        "演唱会" => AlbumKind::Live,
+        _ => AlbumKind::Other,
     }
 }
 
-impl AlbumKind {
-    pub fn from_label(s: &str) -> AlbumKind {
-        match s.trim() {
-            "录音室专辑" => AlbumKind::Studio,
-            "EP" => AlbumKind::Ep,
-            "Single" => AlbumKind::Single,
-            "演唱会" => AlbumKind::Live,
-            _ => AlbumKind::Other,
-        }
-    }
+/// 歌手专辑列表的一项。
+pub fn artist_album_from_item(item: &Value) -> Option<ArtistAlbum> {
+    let s = |k: &str| item.get(k).and_then(Value::as_str).map(clean_text);
+    let mid = s("albumMid").filter(|m| !m.is_empty())?;
+    let album_type = s("albumType").unwrap_or_default();
+    Some(ArtistAlbum {
+        id: mid,
+        name: s("albumName").unwrap_or_default(),
+        // 合作专辑以 "/" 分隔多位歌手
+        singer: s("singerName").unwrap_or_default().replace('/', ", "),
+        kind: album_kind(&album_type),
+        album_type,
+        publish_date: s("publishDate").unwrap_or_default(),
+        song_num: item.get("totalNum").and_then(Value::as_u64).unwrap_or(0),
+    })
 }
 
-impl ArtistAlbum {
-    pub fn from_item(item: &Value) -> Option<ArtistAlbum> {
-        let s = |k: &str| item.get(k).and_then(Value::as_str).map(clean_text);
-        let mid = s("albumMid").filter(|m| !m.is_empty())?;
-        let album_type = s("albumType").unwrap_or_default();
-        Some(ArtistAlbum {
-            id: mid,
-            name: s("albumName").unwrap_or_default(),
-            // 合作专辑以 "/" 分隔多位歌手
-            singer: s("singerName").unwrap_or_default().replace('/', ", "),
-            kind: AlbumKind::from_label(&album_type),
-            album_type,
-            publish_date: s("publishDate").unwrap_or_default(),
-            song_num: item.get("totalNum").and_then(Value::as_u64).unwrap_or(0),
-        })
-    }
-}
-
-impl AlbumOrder {
-    fn code(self) -> u32 {
-        match self {
-            AlbumOrder::New => 0,
-            AlbumOrder::Hot => 1,
-        }
+fn order_code(order: AlbumOrder) -> u32 {
+    match order {
+        AlbumOrder::New => 0,
+        AlbumOrder::Hot => 1,
     }
 }
 
@@ -122,7 +117,7 @@ pub async fn search(session: &Session, keyword: &str, limit: usize) -> Result<Ve
     let mut seen = std::collections::HashSet::new();
     Ok(items
         .iter()
-        .filter_map(SingerHit::from_item)
+        .filter_map(singer_from_item)
         .filter(|s| seen.insert(s.id.clone()))
         .take(limit)
         .collect())
@@ -133,7 +128,7 @@ fn parse_album_page(node: &Value) -> (Vec<ArtistAlbum>, u64) {
     let albums = node
         .pointer("/data/albumList")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(ArtistAlbum::from_item).collect())
+        .map(|a| a.iter().filter_map(artist_album_from_item).collect())
         .unwrap_or_default();
     let total = node
         .pointer("/data/total")
@@ -161,7 +156,7 @@ pub async fn albums(
                 json!({
                     "singerMid": singer_mid,
                     "singerID": 0,
-                    "order": order.code(),
+                    "order": order_code(order),
                     "begin": begin,
                     "num": ALBUMS_PAGE,
                     "songNumTag": 1,
@@ -306,12 +301,12 @@ mod tests {
         // 实测字段（2026-10-09，搜索"周杰伦" search_type=1 的 body.singer[0]，节选）
         let item = json!({"albumNum": 43, "singerID": 4558, "singerMID": "0025NhlN2yWrP4",
             "singerName": "周杰伦", "singerName_hilight": "<em>周杰伦</em>", "songNum": 1012});
-        let h = SingerHit::from_item(&item).unwrap();
+        let h = singer_from_item(&item).unwrap();
         assert_eq!(
             (h.id.as_str(), h.name.as_str(), h.album_num, h.song_num),
             ("0025NhlN2yWrP4", "周杰伦", 43, 1012)
         );
-        assert!(SingerHit::from_item(&json!({"singerName": "无 mid"})).is_none());
+        assert!(singer_from_item(&json!({"singerName": "无 mid"})).is_none());
     }
 
     #[test]
@@ -345,18 +340,18 @@ mod tests {
 
     #[test]
     fn kinds() {
-        assert_eq!(AlbumKind::from_label("录音室专辑"), AlbumKind::Studio);
-        assert_eq!(AlbumKind::from_label("EP"), AlbumKind::Ep);
-        assert_eq!(AlbumKind::from_label("演唱会"), AlbumKind::Live);
-        assert_eq!(AlbumKind::from_label("人声音频"), AlbumKind::Other);
-        assert_eq!(AlbumKind::from_label(""), AlbumKind::Other);
+        assert_eq!(album_kind("录音室专辑"), AlbumKind::Studio);
+        assert_eq!(album_kind("EP"), AlbumKind::Ep);
+        assert_eq!(album_kind("演唱会"), AlbumKind::Live);
+        assert_eq!(album_kind("人声音频"), AlbumKind::Other);
+        assert_eq!(album_kind(""), AlbumKind::Other);
     }
 }
 
 #[cfg(test)]
 mod net_tests {
     use super::*;
-    use crate::config::Config;
+    use crate::config::QqConfig;
     use std::time::Duration;
 
     fn session() -> Session {
@@ -365,7 +360,7 @@ mod net_tests {
             .timeout(Duration::from_secs(15))
             .build()
             .unwrap();
-        Session::new(client, Config::default())
+        Session::new(client, QqConfig::default())
     }
 
     #[tokio::test]

@@ -23,31 +23,30 @@ const SONGS_PAGE: u32 = 100;
 /// 翻页上限，防止接口异常时死循环。
 const MAX_PAGES: u32 = 50;
 
-impl AlbumHit {
-    pub fn from_item(item: &Value) -> Option<AlbumHit> {
-        let s = |k: &str| item.get(k).and_then(Value::as_str).map(clean_text);
-        let mid = s("albummid").filter(|m| !m.is_empty())?;
-        let singer = item
-            .get("singer_list")
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(|x| x.get("name").and_then(Value::as_str).map(clean_text))
-                    .filter(|n| !n.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            })
-            .filter(|n| !n.is_empty())
-            .or_else(|| s("singer"))
-            .unwrap_or_default();
-        Some(AlbumHit {
-            id: mid,
-            name: s("name").unwrap_or_default(),
-            singer,
-            song_num: item.get("song_num").and_then(Value::as_u64).unwrap_or(0),
-            publish_date: s("publish_date").unwrap_or_default(),
+/// 专辑搜索结果的一项（`item_album`）。
+pub fn album_hit_from_item(item: &Value) -> Option<AlbumHit> {
+    let s = |k: &str| item.get(k).and_then(Value::as_str).map(clean_text);
+    let mid = s("albummid").filter(|m| !m.is_empty())?;
+    let singer = item
+        .get("singer_list")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.get("name").and_then(Value::as_str).map(clean_text))
+                .filter(|n| !n.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ")
         })
-    }
+        .filter(|n| !n.is_empty())
+        .or_else(|| s("singer"))
+        .unwrap_or_default();
+    Some(AlbumHit {
+        id: mid,
+        name: s("name").unwrap_or_default(),
+        singer,
+        song_num: item.get("song_num").and_then(Value::as_u64).unwrap_or(0),
+        publish_date: s("publish_date").unwrap_or_default(),
+    })
 }
 
 /// 专辑的标识：14 位 albummid，或数字 albumID。
@@ -118,7 +117,7 @@ pub async fn search(session: &Session, keyword: &str, limit: usize) -> Result<Ve
     Ok(results
         .iter()
         .flatten()
-        .filter_map(AlbumHit::from_item)
+        .filter_map(album_hit_from_item)
         .filter(|a| seen.insert(a.id.clone()))
         .take(limit)
         .collect())
@@ -339,13 +338,13 @@ mod tests {
         let item = json!({"albummid": "0024bjiL2aocxT", "name": "<em>十一月的萧邦</em>",
             "singer": "周杰伦", "singer_list": [{"name": "周杰伦"}], "song_num": 12,
             "publish_date": "2005-11-01", "id": 60671});
-        let h = AlbumHit::from_item(&item).unwrap();
+        let h = album_hit_from_item(&item).unwrap();
         assert_eq!(
             (h.id.as_str(), h.name.as_str(), h.singer.as_str()),
             ("0024bjiL2aocxT", "十一月的萧邦", "周杰伦")
         );
         assert_eq!((h.song_num, h.publish_date.as_str()), (12, "2005-11-01"));
-        assert!(AlbumHit::from_item(&json!({"name": "无 mid"})).is_none());
+        assert!(album_hit_from_item(&json!({"name": "无 mid"})).is_none());
     }
 
     #[test]
@@ -386,7 +385,7 @@ mod tests {
 #[cfg(test)]
 mod net_tests {
     use super::*;
-    use crate::config::Config;
+    use crate::config::QqConfig;
     use std::time::Duration;
 
     fn session() -> Session {
@@ -395,7 +394,7 @@ mod net_tests {
             .timeout(Duration::from_secs(15))
             .build()
             .unwrap();
-        Session::new(client, Config::default())
+        Session::new(client, QqConfig::default())
     }
 
     #[tokio::test]

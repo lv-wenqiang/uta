@@ -18,7 +18,7 @@ use serde_json::Value;
 use tokio::sync::Mutex;
 use tracing::debug;
 
-use crate::config::Config;
+use crate::config::QqConfig;
 
 /// tang 接口的最大并发请求数。
 pub const TANG_CONCURRENCY: usize = 2;
@@ -26,7 +26,7 @@ pub const TANG_CONCURRENCY: usize = 2;
 /// 一次运行共享的上下文：HTTP 客户端、配置、QIMEI36。
 pub struct Session {
     pub client: reqwest::Client,
-    pub config: Config,
+    pub config: QqConfig,
     qimei36: Mutex<Option<String>>,
     /// tang 限流：实测并发 8 会返回"请求过于频繁"，串行与并发 2 正常
     pub tang_permits: tokio::sync::Semaphore,
@@ -35,7 +35,7 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new(client: reqwest::Client, config: Config) -> Self {
+    pub fn new(client: reqwest::Client, config: QqConfig) -> Self {
         Self {
             client,
             config,

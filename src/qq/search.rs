@@ -341,7 +341,7 @@ mod tests {
 #[cfg(test)]
 mod net_tests {
     use super::*;
-    use crate::config::Config;
+    use crate::config::QqConfig;
 
     pub fn session() -> Session {
         let client = reqwest::Client::builder()
@@ -349,7 +349,7 @@ mod net_tests {
             .timeout(Duration::from_secs(15))
             .build()
             .unwrap();
-        Session::new(client, Config::default())
+        Session::new(client, QqConfig::default())
     }
 
     #[tokio::test]

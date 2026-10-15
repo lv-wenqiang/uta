@@ -10,7 +10,7 @@ use tracing::debug;
 
 use super::search::clean_text;
 use super::{Session, is_qq_host};
-use crate::model::UserPlaylist;
+use crate::model::{UserPlaylist, UserPlaylists};
 
 const ENDPOINT: &str = "https://c.y.qq.com/rsc/fcgi-bin/fcg_user_created_diss";
 /// 实测 size=100 一次返回 100 个。
@@ -110,11 +110,8 @@ pub async fn resolve_uin(session: &Session, input: &str) -> Result<String> {
     parse_uin(&final_url).with_context(|| format!("无法从链接中找到用户：{final_url}"))
 }
 
-/// 用户创建的全部公开歌单（自动翻页），返回 (昵称, 歌单)。
-pub async fn playlists(
-    session: &Session,
-    uin: &str,
-) -> Result<(Option<String>, Vec<UserPlaylist>)> {
+/// 用户创建的全部公开歌单（自动翻页）。
+pub async fn playlists(session: &Session, uin: &str) -> Result<UserPlaylists> {
     let mut nick = String::new();
     let mut all: Vec<UserPlaylist> = Vec::new();
     let mut sin = 0;
@@ -155,7 +152,11 @@ pub async fn playlists(
     }
     let mut seen = std::collections::HashSet::new();
     all.retain(|p| seen.insert(p.id.clone()));
-    Ok(((!nick.is_empty()).then_some(nick), all))
+    Ok(UserPlaylists {
+        uid: uin.to_string(),
+        nick: (!nick.is_empty()).then_some(nick),
+        lists: all,
+    })
 }
 
 #[cfg(test)]

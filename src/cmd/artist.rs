@@ -183,7 +183,7 @@ pub async fn artist_top(
     pick: Pick,
     settings: &Settings,
 ) -> Result<bool> {
-    let max = netease::music::TOP_SONGS_MAX;
+    let max = netease::artist::TOP_SONGS_MAX;
     if kind == SourceKind::Netease && n as usize > max {
         eprintln!("提示：网易云的歌手热门歌曲最多 {max} 首");
     }

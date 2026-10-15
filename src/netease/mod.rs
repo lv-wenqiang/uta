@@ -3,9 +3,15 @@
 //! 搜索、详情、歌词、歌单、专辑都是明文接口；只有官方取链（`player/url/v1`）需要 eapi 加密。
 //! 不使用登录 Cookie：官方接口免登录只给免费歌曲的 320k，无损靠第三方 tmetu。
 
+pub mod album;
+pub mod artist;
 pub mod crypto;
-pub mod music;
+pub mod lyric;
+pub mod playlist;
 pub mod resolve;
+pub mod search;
+pub mod toplist;
+pub mod user;
 
 use anyhow::{Context, Result, bail};
 use serde_json::Value;

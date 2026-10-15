@@ -267,6 +267,24 @@ pub fn find_chart<'a>(charts: &'a [Chart], query: &str) -> Result<&'a Chart, Vec
     }
 }
 
+/// 歌单或榜单的曲目。
+#[derive(Debug)]
+pub struct Playlist {
+    /// 歌单 id（QQ 为 disstid / 榜单 topId，网易为歌单 id）
+    pub id: String,
+    pub name: String,
+    pub songs: Vec<Song>,
+}
+
+/// 一个用户的全部公开歌单。
+#[derive(Debug)]
+pub struct UserPlaylists {
+    /// 用户 id（QQ 为 QQ 号或加密 uin，网易为数字 uid）
+    pub uid: String,
+    pub nick: Option<String>,
+    pub lists: Vec<UserPlaylist>,
+}
+
 /// 用户主页上的一个公开歌单。
 #[derive(Debug, Clone, Serialize)]
 pub struct UserPlaylist {

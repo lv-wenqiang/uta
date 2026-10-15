@@ -7,8 +7,8 @@ use tracing::debug;
 
 use crate::config::Config;
 use crate::model::{
-    Album, AlbumHit, AlbumOrder, ArtistAlbum, Chart, ResolveOptions, Resolved, SingerHit, Song,
-    SourceKind, UserPlaylist,
+    Album, AlbumHit, AlbumOrder, ArtistAlbum, Chart, Playlist, ResolveOptions, Resolved, SingerHit,
+    Song, SourceKind, UserPlaylists,
 };
 use crate::{netease, qq};
 
@@ -89,10 +89,10 @@ pub fn parse_singer(kind: SourceKind, input: &str) -> Option<String> {
 }
 
 impl Sources {
-    pub fn new(client: reqwest::Client, config: Config) -> Self {
+    pub fn new(client: reqwest::Client, config: &Config) -> Self {
         Self {
+            qq: qq::Session::new(client.clone(), config.qq()),
             netease: netease::Session::new(client.clone(), config.netease.clone()),
-            qq: qq::Session::new(client.clone(), config),
             client,
         }
     }
@@ -108,7 +108,7 @@ impl Sources {
         match kind {
             SourceKind::Qq => qq::search::search(&self.qq, keyword, offset, limit).await,
             SourceKind::Netease => {
-                netease::music::search(&self.netease, keyword, offset, limit).await
+                netease::search::search(&self.netease, keyword, offset, limit).await
             }
         }
     }
@@ -164,8 +164,8 @@ impl Sources {
     /// 取歌词（已清理的 LRC）；没有歌词返回 `Ok(None)`。
     pub async fn lyric(&self, song: &Song) -> Result<Option<String>> {
         match song.source {
-            SourceKind::Qq => qq::lyric::fetch(&self.client, &song.id).await,
-            SourceKind::Netease => netease::music::lyric(&self.netease, &song.id).await,
+            SourceKind::Qq => qq::lyric::fetch(&self.qq, &song.id).await,
+            SourceKind::Netease => netease::lyric::lyric(&self.netease, &song.id).await,
         }
     }
 
@@ -178,27 +178,21 @@ impl Sources {
             }
             SourceKind::Netease => {
                 let id = netease::resolve_id(&self.netease, input, "song").await?;
-                netease::music::song_detail(&self.netease, &id).await
+                netease::search::song_detail(&self.netease, &id).await
             }
         }
     }
 
-    /// 歌单：返回 (歌单 id, 歌单名, 曲目)。
-    pub async fn playlist(
-        &self,
-        kind: SourceKind,
-        input: &str,
-    ) -> Result<(String, String, Vec<Song>)> {
+    /// 歌单：输入为歌单 id 或链接（含短链）。
+    pub async fn playlist(&self, kind: SourceKind, input: &str) -> Result<Playlist> {
         match kind {
             SourceKind::Qq => {
                 let id = qq::playlist::resolve_id(&self.qq, input).await?;
-                let p = qq::playlist::fetch(&self.qq, &id).await?;
-                Ok((id, p.name, p.songs))
+                qq::playlist::fetch(&self.qq, &id).await
             }
             SourceKind::Netease => {
                 let id = netease::resolve_id(&self.netease, input, "playlist").await?;
-                let p = netease::music::playlist(&self.netease, &id).await?;
-                Ok((id, p.name, p.songs))
+                netease::playlist::playlist(&self.netease, &id).await
             }
         }
     }
@@ -207,18 +201,15 @@ impl Sources {
     pub async fn charts(&self, kind: SourceKind) -> Result<Vec<Chart>> {
         match kind {
             SourceKind::Qq => qq::toplist::list(&self.qq).await,
-            SourceKind::Netease => netease::music::toplist(&self.netease).await,
+            SourceKind::Netease => netease::toplist::toplist(&self.netease).await,
         }
     }
 
-    /// 排行榜曲目：返回 (榜单名, 曲目)。网易榜单即歌单。
-    pub async fn chart_songs(&self, kind: SourceKind, id: &str) -> Result<(String, Vec<Song>)> {
+    /// 排行榜曲目。网易榜单即歌单。
+    pub async fn chart_songs(&self, kind: SourceKind, id: &str) -> Result<Playlist> {
         match kind {
             SourceKind::Qq => qq::toplist::songs(&self.qq, id).await,
-            SourceKind::Netease => {
-                let p = netease::music::playlist(&self.netease, id).await?;
-                Ok((p.name, p.songs))
-            }
+            SourceKind::Netease => netease::playlist::playlist(&self.netease, id).await,
         }
     }
 
@@ -231,7 +222,7 @@ impl Sources {
         match kind {
             SourceKind::Qq => qq::album::search(&self.qq, keyword, limit).await,
             SourceKind::Netease => {
-                netease::music::search_albums(&self.netease, keyword, limit).await
+                netease::album::search_albums(&self.netease, keyword, limit).await
             }
         }
     }
@@ -239,7 +230,7 @@ impl Sources {
     pub async fn album(&self, key: &AlbumKey) -> Result<Album> {
         match key {
             AlbumKey::Qq(r) => qq::album::fetch(&self.qq, r).await,
-            AlbumKey::Netease(id) => netease::music::album(&self.netease, id).await,
+            AlbumKey::Netease(id) => netease::album::album(&self.netease, id).await,
         }
     }
 
@@ -252,7 +243,7 @@ impl Sources {
         match kind {
             SourceKind::Qq => qq::artist::search(&self.qq, keyword, limit).await,
             SourceKind::Netease => {
-                netease::music::search_singers(&self.netease, keyword, limit).await
+                netease::artist::search_singers(&self.netease, keyword, limit).await
             }
         }
     }
@@ -265,7 +256,7 @@ impl Sources {
     ) -> Result<Vec<ArtistAlbum>> {
         match kind {
             SourceKind::Qq => qq::artist::albums(&self.qq, id, order).await,
-            SourceKind::Netease => netease::music::artist_albums(&self.netease, id, order)
+            SourceKind::Netease => netease::artist::artist_albums(&self.netease, id, order)
                 .await
                 .context("获取网易云歌手专辑失败"),
         }
@@ -280,29 +271,23 @@ impl Sources {
         match kind {
             SourceKind::Qq => qq::artist::top_songs(&self.qq, id, limit).await,
             SourceKind::Netease => {
-                let mut songs = netease::music::artist_top_songs(&self.netease, id).await?;
+                let mut songs = netease::artist::artist_top_songs(&self.netease, id).await?;
                 songs.truncate(limit);
                 Ok(songs)
             }
         }
     }
 
-    /// 用户的公开歌单：输入为用户 id 或主页链接，返回 (用户 id, 昵称, 歌单)。
-    pub async fn user_playlists(
-        &self,
-        kind: SourceKind,
-        input: &str,
-    ) -> Result<(String, Option<String>, Vec<UserPlaylist>)> {
+    /// 用户的公开歌单：输入为用户 id 或主页链接。
+    pub async fn user_playlists(&self, kind: SourceKind, input: &str) -> Result<UserPlaylists> {
         match kind {
             SourceKind::Qq => {
                 let uin = qq::user::resolve_uin(&self.qq, input).await?;
-                let (nick, lists) = qq::user::playlists(&self.qq, &uin).await?;
-                Ok((uin, nick, lists))
+                qq::user::playlists(&self.qq, &uin).await
             }
             SourceKind::Netease => {
                 let uid = netease::resolve_id(&self.netease, input, "user").await?;
-                let (nick, lists) = netease::music::user_playlists(&self.netease, &uid).await?;
-                Ok((uid, nick, lists))
+                netease::user::user_playlists(&self.netease, &uid).await
             }
         }
     }

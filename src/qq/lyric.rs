@@ -4,14 +4,16 @@ use anyhow::{Context, Result, bail};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use serde_json::Value;
 
+use super::Session;
 use crate::lrc::clean;
 
 const ENDPOINT: &str = "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg";
 
 /// 取歌词并清理；没有歌词时返回 `Ok(None)`。
-pub async fn fetch(client: &reqwest::Client, mid: &str) -> Result<Option<String>> {
+pub async fn fetch(session: &Session, mid: &str) -> Result<Option<String>> {
     let v: Value = crate::net::send(
-        client
+        session
+            .client
             .get(ENDPOINT)
             .query(&[
                 ("songmid", mid),

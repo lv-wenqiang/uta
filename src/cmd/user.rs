@@ -5,7 +5,7 @@ use anyhow::Result;
 use super::collection::{Pick, download_playlist};
 use super::download_each;
 use crate::cli::Settings;
-use crate::model::UserPlaylist;
+use crate::model::{UserPlaylist, UserPlaylists};
 use crate::source::Sources;
 use crate::ui;
 
@@ -43,7 +43,11 @@ pub async fn user(
     settings: &Settings,
 ) -> Result<bool> {
     let kind = settings.source_for(input);
-    let (uid, nick, mut lists) = sources.user_playlists(kind, input).await?;
+    let UserPlaylists {
+        uid,
+        nick,
+        mut lists,
+    } = sources.user_playlists(kind, input).await?;
     let total = lists.len();
     // 空歌单下载时会报错，直接不列
     lists.retain(|p| p.count > 0 && !(created && p.subscribed));

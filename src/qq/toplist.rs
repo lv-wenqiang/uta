@@ -9,7 +9,7 @@ use tracing::debug;
 
 use super::Session;
 use super::search::{clean_text, song_from_item};
-use crate::model::{Chart, Song};
+use crate::model::{Chart, Playlist, Song};
 
 const MODULE: &str = "musicToplist.ToplistInfoServer";
 const PAGE: usize = 100;
@@ -85,8 +85,8 @@ pub fn parse_detail(node: &Value) -> (String, usize, Vec<Song>) {
     (name, total, songs)
 }
 
-/// 取榜单全部曲目（自动翻页），返回 (榜单名, 曲目)。
-pub async fn songs(session: &Session, top_id: &str) -> Result<(String, Vec<Song>)> {
+/// 取榜单全部曲目（自动翻页）。
+pub async fn songs(session: &Session, top_id: &str) -> Result<Playlist> {
     let id: u64 = top_id
         .trim()
         .parse()
@@ -121,7 +121,11 @@ pub async fn songs(session: &Session, top_id: &str) -> Result<(String, Vec<Song>
     if name.is_empty() {
         name = format!("toplist-{id}");
     }
-    Ok((name, all))
+    Ok(Playlist {
+        id: id.to_string(),
+        name,
+        songs: all,
+    })
 }
 
 #[cfg(test)]
@@ -175,7 +179,7 @@ mod tests {
 #[cfg(test)]
 mod net_tests {
     use super::*;
-    use crate::config::Config;
+    use crate::config::QqConfig;
     use std::time::Duration;
 
     fn session() -> Session {
@@ -184,7 +188,7 @@ mod net_tests {
             .timeout(Duration::from_secs(15))
             .build()
             .unwrap();
-        Session::new(client, Config::default())
+        Session::new(client, QqConfig::default())
     }
 
     #[tokio::test]
@@ -193,7 +197,7 @@ mod net_tests {
         let session = session();
         let charts = list(&session).await.unwrap();
         assert!(charts.iter().any(|c| c.id == "26"));
-        let (name, songs) = songs(&session, "26").await.unwrap();
+        let Playlist { name, songs, .. } = songs(&session, "26").await.unwrap();
         assert_eq!(name, "热歌榜");
         assert!(songs.len() > 100, "{}", songs.len());
     }

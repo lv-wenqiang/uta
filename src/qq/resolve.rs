@@ -432,7 +432,7 @@ mod tests {
 #[cfg(test)]
 mod net_tests {
     use super::*;
-    use crate::config::Config;
+    use crate::config::QqConfig;
     use std::time::Duration;
 
     #[tokio::test]
@@ -443,7 +443,7 @@ mod net_tests {
             .timeout(Duration::from_secs(15))
             .build()
             .unwrap();
-        let session = Session::new(client, Config::default());
+        let session = Session::new(client, QqConfig::default());
         // 免费歌曲"小星星"：无凭据也能拿到低品质
         let song = Song {
             id: "002MicCm2pZIuc".into(),

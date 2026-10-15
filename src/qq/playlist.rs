@@ -9,15 +9,9 @@ use tracing::debug;
 
 use super::search::{clean_text, cover_url};
 use super::{Session, is_qq_host};
-use crate::model::{Song, SourceKind};
+use crate::model::{Playlist, Song, SourceKind};
 
 const ENDPOINT: &str = "https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg";
-#[derive(Debug)]
-pub struct Playlist {
-    pub name: String,
-    pub songs: Vec<Song>,
-}
-
 fn is_id(s: &str) -> bool {
     !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit())
 }
@@ -104,7 +98,11 @@ pub fn parse_response(id: &str, v: &Value) -> Result<Playlist> {
         .map(clean_text)
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| format!("playlist-{id}"));
-    Ok(Playlist { name, songs })
+    Ok(Playlist {
+        id: id.to_string(),
+        name,
+        songs,
+    })
 }
 
 /// 把用户输入解析成歌单 ID；短链等取不到 ID 的 QQ 链接会先跟随跳转。
@@ -245,7 +243,7 @@ mod tests {
 #[cfg(test)]
 mod net_tests {
     use super::*;
-    use crate::config::Config;
+    use crate::config::QqConfig;
     use std::time::Duration;
 
     #[tokio::test]
@@ -256,7 +254,7 @@ mod net_tests {
             .timeout(Duration::from_secs(15))
             .build()
             .unwrap();
-        let session = Session::new(client, Config::default());
+        let session = Session::new(client, QqConfig::default());
         let p = fetch(&session, "3230056671").await.unwrap();
         assert_eq!(p.name, "周杰伦作品正序集");
         assert!(p.songs.len() > 100);

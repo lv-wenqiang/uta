@@ -6,7 +6,7 @@ use super::{download_and_report, resolve_all};
 use crate::cli::Settings;
 use crate::download::{self, Item};
 use crate::m3u;
-use crate::model::{Song, SourceKind};
+use crate::model::{Playlist, Song, SourceKind};
 use crate::source::Sources;
 use crate::ui::{choose_items, interactive, print_items};
 
@@ -126,7 +126,7 @@ pub async fn download_playlist(
     pick: Pick,
     settings: &Settings,
 ) -> Result<bool> {
-    let (id, name, songs) = sources.playlist(kind, input).await?;
+    let Playlist { id, name, songs } = sources.playlist(kind, input).await?;
     let total = songs.len();
     eprintln!("{}歌单《{name}》（{id}）共 {total} 首", kind.label());
     if total == 0 {

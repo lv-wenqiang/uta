@@ -4,7 +4,7 @@ use anyhow::Result;
 
 use super::collection::{Pick, download_collection};
 use crate::cli::Settings;
-use crate::model::{self, Chart};
+use crate::model::{self, Chart, Playlist};
 use crate::source::Sources;
 use crate::ui::{self, interactive, source_flag};
 
@@ -73,7 +73,7 @@ pub async fn chart(
             }
         }
     };
-    let (name, songs) = sources.chart_songs(kind, &chart.id).await?;
+    let Playlist { name, songs, .. } = sources.chart_songs(kind, &chart.id).await?;
     let update = if chart.update.is_empty() {
         String::new()
     } else {
