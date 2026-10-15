@@ -38,6 +38,11 @@ url = "https://cocodownloader.markqq.com/api/url"
 # 能给超清母带，但很慢、常超时，前面都拿不到时才会用到
 url = "https://api.bugpk.com/api/163_music"
 
+[network]
+# 代理：http:// https:// socks5:// socks5h://；"none" 表示不用任何代理（包括环境变量）。
+# 不配置时读取 HTTPS_PROXY 等环境变量；命令行 --proxy 优先。
+# proxy = "socks5h://127.0.0.1:1080"
+
 [defaults]
 # 命令行未指定时的默认值（命令行参数优先）。
 # source = "qq"               # 默认音源：qq | netease（或 "163"）；["qq", "163"] 让 search 同时搜两个
@@ -54,3 +59,22 @@ url = "https://api.bugpk.com/api/163_music"
 # archive = "~/.local/share/uta/archive.txt"
 # 歌单、榜单、专辑、用户歌单、歌手热门歌曲下载后，在目录里按原顺序写一个 <名称>.m3u8（默认关闭）
 # m3u = true
+# 每次下载后把汇总（成功 / 跳过 / 失败 / 解析不到 / 存档跳过）写成 JSON；"-" 为标准输出。命令行 --report 优先。
+# report = "~/.local/share/uta/last-report.json"
+
+# uta sync 的订阅：每条等同于对应命令加 -y，只下载存档里没有的新歌。
+# 必须使用下载存档；未配置 [defaults] archive 时用 ~/.local/share/uta/archive.txt。
+# kind：playlist（歌单）| chart（榜单名或 id）| album（专辑链接 / id / 关键词）
+#       | artist-top（歌手热门歌曲）| user（用户的公开歌单）
+# [[sync]]
+# name = "我喜欢"                 # 可选；uta sync 我喜欢 只同步这一条（也可以用序号）
+# kind = "playlist"
+# target = "https://y.qq.com/n/ryqq/playlist/7039749142"
+# source = "163"                 # 可选；链接会自动识别音源
+# output = "~/Music/歌单"         # 可选；默认 [defaults] output
+# num = 50                       # 可选；前 N 首（artist-top 默认 50，user 为前 N 个歌单）
+#
+# [[sync]]
+# kind = "chart"
+# target = "热歌榜"
+# source = "163"

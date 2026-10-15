@@ -51,6 +51,11 @@ uta chart                            # list charts → pick one → download to 
 uta chart 热歌榜 -n 50 -y             # pick a chart by (partial) name or id; -s 163 for NetEase charts
 uta user <profile link or user id>   # a user's public playlists → multi-select → one folder per playlist
 uta tag ~/Music                      # fill in tags / cover / lyrics / .lrc for existing files (--dry-run shows matches only)
+uta upgrade ~/Music                  # upgrade mp3 / m4a / ogg to lossless in place (new extension); originals go to .uta-replaced/
+uta sync                             # sync the playlists / charts / albums / artist top songs / user playlists listed in [[sync]]
+uta dupes ~/Music                    # find duplicate songs offline and mark the version to keep (changes no files)
+uta --proxy socks5h://127.0.0.1:1080 search "晴天"   # use a proxy (or set [network] proxy in the config)
+uta playlist <playlist> --report r.json   # write a JSON summary of the downloads when done (- for stdout)
 ```
 
 ### File names and download archive
@@ -107,6 +112,8 @@ Available on every command.
 |---|---|
 | `--config <PATH>` | Config file path (default `~/.config/uta/config.toml`) |
 | `-v, --verbose` | Debug logging; `-vv` for more |
+| `--proxy <URL>` | Proxy: `http://`, `https://`, `socks5://`, `socks5h://`; `none` disables proxies entirely (including environment variables). Defaults to `[network] proxy`, then the `HTTPS_PROXY` etc. environment variables |
+| `--reset-breakers` | Clear the endpoint circuit-breaker cache before running (see "Endpoint circuit breakers") |
 | `-h, --help` / `-V, --version` | Help / version |
 
 ### Common download options
@@ -126,6 +133,7 @@ Shared by `search`, `get`, `playlist`, `album`, `artist`, `chart` and `user`. Wh
 | `--name <TEMPLATE>` | see above | File name template; `/` makes subdirectories |
 | `--archive <FILE>` | none | Download archive: skip songs in it and record new downloads |
 | `--no-archive` | off | Don't use the download archive for this run (overrides the config) |
+| `--report <FILE>` | none | Write a JSON summary of the run (`-` for stdout; tables then go to stderr); ignored with `--json`. See "Download summary" |
 
 ### `uta search <keyword>`
 
@@ -228,6 +236,79 @@ if any file was unmatched or failed.
 | `--dry-run` | off | Only show what each file matches; write nothing |
 | `-j, --jobs <N>` | `4` | Concurrency (1–16) |
 
+### `uta upgrade <file or directory>...`
+
+Upgrades existing lossy files (mp3 / m4a / ogg) to lossless. Matching works like `uta tag` (tags or file name; same title and artist,
+duration within 5s), and only lossless links (sq or better) are accepted. The new file goes next to the old one with the same name and a
+new extension (`晴天 - 周杰伦.mp3` → `晴天 - 周杰伦.flac`). After a successful download the original is moved to
+`<scanned dir>/.uta-replaced/<relative path>` (` (1)` is appended on name clashes) for you to delete once checked; if the download
+fails the original is left alone. When a lossless file with the target name already exists, nothing is downloaded and only the original
+is moved. The download archive is not used for skipping (upgraded songs are usually in it already), but successful upgrades are recorded.
+`.uta-replaced/` is never scanned by `upgrade` / `tag` / `dupes`. Exit code is 1 if any file was unmatched or failed.
+
+| Option | Default | Description |
+|---|---|---|
+| `-s, --source <SOURCE>` | `[defaults] source` | Sources to match against; several are tried in order |
+| `-q, --max-quality <LEVEL>` | `master` | Highest tier (at least `sq`) |
+| `-j` / `-J` | `8` / `4` | Matching / download concurrency |
+| `--no-fallback` | off | Don't look for links on another source |
+| `--dry-run` | off | Only list what each file would be upgraded to; download nothing |
+| `--report <FILE>` | none | JSON summary; each entry also has `replaced` (where the original went) |
+
+### `uta sync [name or number...]`
+
+Syncs the subscriptions listed as `[[sync]]` in the config file, one after another. Each one is the matching command with `-y`, and only
+songs not yet in the download archive are downloaded; a failing entry doesn't stop the rest. A download archive is required: without
+`[defaults] archive`, `~/.local/share/uta/archive.txt` is used (with a notice). Good for cron / systemd timers.
+
+```toml
+[[sync]]
+name = "favourites"            # optional; `uta sync favourites` syncs only this one (numbers work too)
+kind = "playlist"              # playlist | chart | album | artist-top | user
+target = "https://y.qq.com/n/ryqq/playlist/7039749142"   # link / id / chart name / album keyword / artist name / user id
+source = "163"                 # optional; links pick their source automatically
+output = "~/Music/playlists"   # optional; default [defaults] output
+num = 50                       # optional; first N tracks (artist-top defaults to 50; for user, the first N playlists)
+```
+
+A `chart` name matching several charts uses the first one (as `uta chart -y` does).
+
+| Option | Description |
+|---|---|
+| `--list` | List all subscriptions |
+| `--dry-run` | Only show how many new songs each subscription has; resolve and download nothing |
+| `--lossless`, `--no-fallback`, `-q`, `-j`, `-J`, `--report` | As in the common download options |
+
+### `uta dupes <file or directory>...`
+
+Finds duplicate songs offline: no network access, no files changed. Title and artist come from the tags (or the file name). Files whose
+normalized title (case, full-/half-width and whitespace ignored, trailing bracketed version notes such as `(Live)` or `【伴奏】` removed)
+and first artist match, and whose durations are within 5s, count as the same song. Each group marks the version to keep: lossless first,
+then bit depth, sample rate, bitrate and file size. `--json` prints
+`[{title, artist, files: [{path, format, bits, sample_rate, bitrate, size, duration, keep}]}]`.
+
+### Download summary (`--report`)
+
+```json
+{
+  "ok": 12, "skipped": 3, "failed": 1, "unresolved": 2, "archived": 5,
+  "items": [
+    {"status": "downloaded", "source": "qq", "id": "001zMQr71F1Qo8", "title": "夜曲", "artist": "周杰伦",
+     "album": "十一月的萧邦", "path": "/music/夜曲 - 周杰伦.flac", "quality": "SQ无损", "ext": "flac", "size": 30123456}
+  ]
+}
+```
+
+`status` is `downloaded`, `skipped` (file already exists), `failed`, `unresolved` (no suitable link) or `archived` (in the download
+archive). Empty fields are omitted; there are also `fallback` (the source of a cross-source link), `error` and `replaced` (upgrade).
+The summary is written even when downloads fail or Ctrl-C is pressed, covering what finished.
+
+### Endpoint circuit breakers
+
+A third-party endpoint that is blocked by risk control (30 minutes), still unreachable after retries (10 minutes), or out of quota (tang,
+2 minutes) is tripped. The state is cached in `~/.cache/uta/breakers.json`, so later runs skip it instead of waiting for timeouts again.
+`uta doctor` always tests every endpoint and updates the cache; `--reset-breakers` clears it.
+
 ### Other commands
 
 | Command | Description |
@@ -259,9 +340,11 @@ Third-party endpoint URLs are **only** read from the config file and are never c
   can't provide lossless. Without them only the official endpoint is used (usually no lossless).
 - `[netease.tmetu]` / `[netease.chksz]` / `[netease.jfjt]` / `[netease.yutangxiaowu]` / `[netease.cocodownloader]` / `[netease.bugpk]`:
   NetEase third-party endpoints (no keys needed), tried in this order; an endpoint that is unreachable or blocked is skipped
-  for the rest of the run. Without them only the
+  for a while (see "Endpoint circuit breakers"). Without them only the
   official endpoint is used, which gives 320k for free tracks and nothing for paid ones when not logged in.
-- `[defaults]`: default `source`, `output`, `max_quality`, `jobs`, `download_jobs`, `name`, `album_name`, `archive`, `m3u`.
+- `[network]`: `proxy` (same as `--proxy`).
+- `[[sync]]`: subscriptions for `uta sync`, see above.
+- `[defaults]`: default `source`, `output`, `max_quality`, `jobs`, `download_jobs`, `name`, `album_name`, `archive`, `m3u`, `report`.
   `source = "163"` makes NetEase the default; `source = ["qq", "163"]` makes `search` use both (other commands use the first).
   Priority: command line > config file > built-in defaults.
 

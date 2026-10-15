@@ -49,6 +49,11 @@ uta chart                            # 列出排行榜 → 选择 → 下载到 
 uta chart 热歌榜 -n 50 -y             # 按榜单名（可只写一部分）或 id 指定；-s 163 为网易云榜单
 uta user <用户主页链接或 id>          # 用户的公开歌单 → 多选 → 每个歌单下载到各自目录
 uta tag ~/Music                      # 给已有文件补标签 / 封面 / 歌词 / .lrc（按标签或文件名匹配，--dry-run 只看匹配结果）
+uta upgrade ~/Music                  # 把 mp3 / m4a / ogg 升级为无损：下载到原位置（换扩展名），原文件移到 .uta-replaced/
+uta sync                             # 按配置文件里的 [[sync]] 同步订阅的歌单 / 榜单 / 专辑 / 歌手热门 / 用户歌单，只下新歌
+uta dupes ~/Music                    # 离线查找重复歌曲，列出各版本并标出建议保留的（不改动文件）
+uta --proxy socks5h://127.0.0.1:1080 search "晴天"   # 指定代理（也可写在配置 [network] proxy）
+uta playlist <歌单> --report r.json  # 结束时把下载汇总写成 JSON（- 为标准输出），方便脚本处理
 ```
 
 ### 文件名与下载存档
@@ -99,6 +104,8 @@ Ctrl-C 的退出码为 130，有歌曲失败时退出码为 1。
 |---|---|
 | `--config <PATH>` | 配置文件路径（默认 `~/.config/uta/config.toml`） |
 | `-v, --verbose` | 输出调试日志；`-vv` 更详细 |
+| `--proxy <URL>` | 代理：`http://`、`https://`、`socks5://`、`socks5h://`；`none` 表示不用任何代理（包括环境变量）。默认取配置 `[network] proxy`，再没有就读 `HTTPS_PROXY` 等环境变量 |
+| `--reset-breakers` | 清空接口熔断缓存后再运行（见下文「接口熔断」） |
 | `-h, --help` / `-V, --version` | 帮助 / 版本 |
 
 ### 下载通用选项
@@ -117,6 +124,7 @@ Ctrl-C 的退出码为 130，有歌曲失败时退出码为 1。
 | `--name <TEMPLATE>` | 见上文 | 文件名模板，`/` 表示子目录 |
 | `--archive <FILE>` | 不用 | 下载存档文件：跳过其中的歌，并记录新下载的 |
 | `--no-archive` | 关 | 本次不用下载存档（覆盖配置） |
+| `--report <FILE>` | 不写 | 结束时把下载汇总写成 JSON（`-` 为标准输出，此时表格改打到标准错误）；`--json` 时不写。见下文「下载汇总」 |
 
 ### `uta search <关键词>`
 
@@ -211,6 +219,73 @@ QQ 如 `https://y.qq.com/n/ryqq/profile/create?uin=owEz7enz7eolov**`、链接里
 | `--dry-run` | 关 | 只显示匹配结果，不写入 |
 | `-j, --jobs <N>` | `4` | 并发数（1–16） |
 
+### `uta upgrade <文件或目录>...`
+
+把已有的有损文件（mp3 / m4a / ogg）升级为无损。匹配规则同 `uta tag`（标签或文件名，歌名、歌手一致，时长相差 ≤5 秒），
+只接受无损（至少 sq）链接；新文件放在原位置、沿用原文件名、只换扩展名（`晴天 - 周杰伦.mp3` → `晴天 - 周杰伦.flac`）。
+下载成功后原文件移到 `<扫描目录>/.uta-replaced/<相对路径>`（重名时加 ` (1)`），可确认后自行删除；下载失败时原文件不动。
+目标位置已有同名无损文件时不重复下载，只移走原文件。不按下载存档跳过（升级的歌通常都在存档里），成功后照常记入存档。
+`.uta-replaced/` 目录不会被 `upgrade` / `tag` / `dupes` 再扫描。有未匹配或失败的文件时退出码为 1。
+
+| 选项 | 默认 | 说明 |
+|---|---|---|
+| `-s, --source <SOURCE>` | `[defaults] source` | 到哪些音源匹配，可写多个，依次尝试 |
+| `-q, --max-quality <LEVEL>` | `master` | 最高档位（至少 `sq`） |
+| `-j` / `-J` | `8` / `4` | 匹配解析并发 / 下载并发 |
+| `--no-fallback` | 关 | 不从其他音源补链接 |
+| `--dry-run` | 关 | 只列出每个文件能升级到什么档位、多大，不下载 |
+| `--report <FILE>` | 不写 | 下载汇总 JSON，每条多一个 `replaced`（原文件去向） |
+
+### `uta sync [名字或序号...]`
+
+按配置文件里的 `[[sync]]` 依次同步订阅，每条等同于对应命令加 `-y`，只下载存档里没有的新歌；一条失败不影响后面的。
+必须使用下载存档：未配置 `[defaults] archive` 时用 `~/.local/share/uta/archive.txt`（会提示）。适合放进 cron / systemd timer。
+
+```toml
+[[sync]]
+name = "我喜欢"                 # 可选；uta sync 我喜欢 只同步这一条（也可以写序号）
+kind = "playlist"              # playlist | chart | album | artist-top | user
+target = "https://y.qq.com/n/ryqq/playlist/7039749142"   # 链接 / id / 榜单名 / 专辑关键词 / 歌手名 / 用户 id
+source = "163"                 # 可选；链接会自动识别音源
+output = "~/Music/歌单"         # 可选；默认 [defaults] output
+num = 50                       # 可选；前 N 首（artist-top 默认 50；user 为前 N 个歌单）
+```
+
+`chart` 按名称匹配到多个榜单时取第一个（`uta chart -y` 也是如此）。
+
+| 选项 | 说明 |
+|---|---|
+| `--list` | 列出全部订阅 |
+| `--dry-run` | 只显示每条订阅有几首新歌，不解析、不下载 |
+| `--lossless`、`--no-fallback`、`-q`、`-j`、`-J`、`--report` | 同下载通用选项 |
+
+### `uta dupes <文件或目录>...`
+
+离线查找重复歌曲，不访问网络、不改动文件。歌名、歌手取自标签（缺失时取自文件名）；规范化后的歌名（忽略大小写、全半角、空白，
+去掉末尾括号里的版本说明，如 `(Live)`、`【伴奏】`）与第一歌手一致，且时长相差不超过 5 秒，即视为同一首。
+每组标出建议保留的版本：无损优先 → 位深 → 采样率 → 码率 → 文件大小。`--json` 输出 `[{title, artist, files: [{path, format, bits, sample_rate, bitrate, size, duration, keep}]}]`。
+
+### 下载汇总（`--report`）
+
+```json
+{
+  "ok": 12, "skipped": 3, "failed": 1, "unresolved": 2, "archived": 5,
+  "items": [
+    {"status": "downloaded", "source": "qq", "id": "001zMQr71F1Qo8", "title": "夜曲", "artist": "周杰伦",
+     "album": "十一月的萧邦", "path": "/music/夜曲 - 周杰伦.flac", "quality": "SQ无损", "ext": "flac", "size": 30123456}
+  ]
+}
+```
+
+`status`：`downloaded`（已下载）、`skipped`（文件已存在）、`failed`、`unresolved`（拿不到符合要求的链接）、`archived`（在下载存档中）。
+没有值的字段省略；另有 `fallback`（跨音源补链时链接所属音源）、`error`、`replaced`（upgrade）。有失败或 Ctrl-C 时也会写出已完成的部分。
+
+### 接口熔断
+
+第三方接口被风控（30 分钟）、重试后仍连不上（10 分钟）、tang 配额耗尽（2 分钟）时会熔断，状态缓存在
+`~/.cache/uta/breakers.json`，期间的运行直接跳过该接口，不再每次等超时。`uta doctor` 总是实测每个接口并更新缓存；
+`--reset-breakers` 清空缓存。
+
 ### 其他子命令
 
 | 命令 | 说明 |
@@ -241,9 +316,11 @@ Linux 上配置文件为 `~/.config/uta/config.toml`（其他系统为对应的�
 - `[vkeys]` / `[tang]`：QQ 的第三方接口。vkeys 为主；tang 是 vkeys 拿不到无损时的备用源（有限流，适合偶尔补几首）。
   不配置时只走官方接口（通常拿不到无损）。
 - `[netease.tmetu]` / `[netease.chksz]` / `[netease.jfjt]` / `[netease.yutangxiaowu]` / `[netease.cocodownloader]` / `[netease.bugpk]`：
-  网易云的第三方接口（均无需 key），按这个顺序尝试；连不上或被风控的接口本次运行自动停用。
+  网易云的第三方接口（均无需 key），按这个顺序尝试；连不上或被风控的接口自动熔断一段时间（见「接口熔断」）。
   不配置时只有官方接口（免登录只给免费歌 320k，付费歌拿不到）。
-- `[defaults]`：`source`、`output`、`max_quality`、`jobs`、`download_jobs`、`name`、`album_name`、`archive`、`m3u` 的默认值。
+- `[network]`：`proxy` 代理（同 `--proxy`）。
+- `[[sync]]`：`uta sync` 的订阅，见上文。
+- `[defaults]`：`source`、`output`、`max_quality`、`jobs`、`download_jobs`、`name`、`album_name`、`archive`、`m3u`、`report` 的默认值。
   `source = "163"` 把默认音源改为网易云；`source = ["qq", "163"]` 让 search 默认搜两个音源（其他命令用第一个）。
   优先级：命令行 > 配置文件 > 内置默认。
 
