@@ -305,20 +305,7 @@ impl CommonArgs {
             (None, None) => PathBuf::from("."),
         };
         Ok(Settings {
-            sources: {
-                let list = if self.source.is_empty() {
-                    d.source.clone().unwrap_or_default()
-                } else {
-                    self.source.clone()
-                };
-                let mut seen = std::collections::HashSet::new();
-                let list: Vec<SourceKind> = list.into_iter().filter(|k| seen.insert(*k)).collect();
-                if list.is_empty() {
-                    vec![SourceKind::default()]
-                } else {
-                    list
-                }
-            },
+            sources: source_list(&self.source, d),
             fallback: !self.no_fallback,
             opts: ResolveOptions {
                 lossless_only: self.lossless,
@@ -383,6 +370,11 @@ impl Settings {
         self.sources[0]
     }
 
+    /// 输入是 QQ / 网易链接时用链接的音源，否则用主音源。
+    pub fn source_for(&self, input: &str) -> SourceKind {
+        crate::source::detect(input).unwrap_or(self.source())
+    }
+
     /// 只有 search 支持多个音源。
     pub fn single(self, command: &str) -> Result<Settings> {
         if self.sources.len() > 1 {
@@ -392,15 +384,15 @@ impl Settings {
     }
 }
 
-/// doctor / tag 的音源列表：未指定时与其他命令一致，用配置的默认音源，未配置为 QQ；去重保序。
+/// 音源列表：命令行没给时用配置的默认音源，都没有则为 QQ；去重保序，至少一个。
 pub fn source_list(cli: &[SourceKind], defaults: &Defaults) -> Vec<SourceKind> {
     let list = if cli.is_empty() {
-        defaults.source.clone().unwrap_or_default()
+        defaults.source.as_deref().unwrap_or_default()
     } else {
-        cli.to_vec()
+        cli
     };
     let mut seen = std::collections::HashSet::new();
-    let mut kinds: Vec<SourceKind> = list.into_iter().filter(|k| seen.insert(*k)).collect();
+    let mut kinds: Vec<SourceKind> = list.iter().copied().filter(|k| seen.insert(*k)).collect();
     if kinds.is_empty() {
         kinds.push(SourceKind::default());
     }
@@ -665,6 +657,22 @@ mod tests {
         assert_eq!(s.opts.max_level, Level::Hires);
         assert_eq!(s.output, PathBuf::from("out"));
         assert_eq!((s.jobs, s.download_jobs), (16, 1));
+    }
+
+    #[test]
+    fn source_for_links() {
+        let s = get_args(&[]).settings(&Defaults::default()).unwrap();
+        assert_eq!(
+            s.source_for("https://music.163.com/#/song?id=1"),
+            SourceKind::Netease
+        );
+        assert_eq!(s.source_for("1481929839"), SourceKind::Qq);
+        let d = Defaults {
+            source: Some(vec![SourceKind::Netease, SourceKind::Netease]),
+            ..Defaults::default()
+        };
+        assert_eq!(source_list(&[], &d), [SourceKind::Netease]);
+        assert_eq!(source_list(&[], &Defaults::default()), [SourceKind::Qq]);
     }
 
     #[test]

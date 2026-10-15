@@ -135,7 +135,7 @@ pub async fn download_and_report(
     Ok(failed == 0)
 }
 
-/// 逐个下载多个集合（歌手的专辑、用户的歌单），一个失败不影响后面的；最后汇总。
+/// 逐个下载多个集合（歌手的专辑、用户的歌单），一个失败不影响后面的；最后汇总。没有选中任何一个时只提示。
 /// `(量词, 名词)` 如 `("张", "专辑")`。全部成功返回 true。
 pub async fn download_each<F, Fut>(names: &[String], (cl, noun): (&str, &str), mut job: F) -> bool
 where
@@ -143,6 +143,10 @@ where
     Fut: std::future::Future<Output = Result<bool>>,
 {
     let n = names.len();
+    if n == 0 {
+        eprintln!("未选择任何{noun}");
+        return true;
+    }
     let mut failed = Vec::new();
     for (k, name) in names.iter().enumerate() {
         eprintln!("\n[{}/{n}] 《{name}》", k + 1);

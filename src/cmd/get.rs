@@ -8,8 +8,8 @@ use crate::batch;
 use crate::cli::Settings;
 use crate::merge;
 use crate::model::{Song, SourceKind};
-use crate::source::{self, Sources};
-use crate::ui::print_table;
+use crate::source::Sources;
+use crate::ui::print_items;
 
 /// 按「歌名 - 歌手」搜索当前音源的前 5 条，取第一个歌名、歌手都对得上的。
 pub async fn find_song(
@@ -66,7 +66,7 @@ pub async fn get(
                     return (i, r);
                 }
             };
-            let kind = source::detect(input).unwrap_or(settings.source());
+            let kind = settings.source_for(input);
             let r = sources.song(kind, input).await;
             // 纯数字在 QQ 是 songid，用户想要的可能是网易云 id
             let numeric = input.trim().bytes().all(|b| b.is_ascii_digit());
@@ -112,6 +112,6 @@ pub async fn get(
     if items.is_empty() {
         return Ok(false);
     }
-    print_table(&items, 0);
+    print_items(&items, 0);
     Ok(download_and_report(sources, &items, settings, false).await? && all_ok)
 }

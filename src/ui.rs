@@ -5,7 +5,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use comfy_table::{ContentArrangement, Table, presets::UTF8_FULL_CONDENSED};
-use inquire::{InquireError, MultiSelect};
+use inquire::{InquireError, MultiSelect, Select};
 
 use crate::download::Item;
 use crate::model::SourceKind;
@@ -22,40 +22,53 @@ pub fn fmt_size(bytes: u64) -> String {
     }
 }
 
-/// 打印结果表格；`start` 是第一行之前已列出的条数（加载下一页时编号接着往下）。
-pub fn print_table(items: &[Item], start: usize) {
+/// 打印表格，第一列是从 `start + 1` 开始的序号（加载下一页时编号接着往下）。
+pub fn print_rows<R>(header: &[&str], start: usize, rows: impl IntoIterator<Item = R>)
+where
+    R: IntoIterator<Item = String>,
+{
     let mut table = Table::new();
     table
         .load_style(UTF8_FULL_CONDENSED)
         .set_content_arrangement(ContentArrangement::Dynamic)
-        .set_header([
-            "#", "歌名", "歌手", "专辑", "时长", "格式", "大小", "品质", "来源",
-        ]);
-    for (i, it) in items.iter().enumerate() {
-        table.add_row([
-            (start + i + 1).to_string(),
-            it.song.title.clone(),
-            it.song.singer_text(),
-            it.song.album.clone(),
-            fmt_duration(it.song.interval),
-            it.resolved.probe.ext.clone(),
-            fmt_size(it.resolved.probe.size),
-            it.resolved.quality.clone(),
-            source_text(it),
-        ]);
+        .set_header(std::iter::once("#").chain(header.iter().copied()));
+    for (i, row) in rows.into_iter().enumerate() {
+        table.add_row(std::iter::once((start + i + 1).to_string()).chain(row));
     }
     println!("{table}");
 }
 
+/// 歌曲（已解析直链）表格。
+pub fn print_items(items: &[Item], start: usize) {
+    print_rows(
+        &[
+            "歌名", "歌手", "专辑", "时长", "格式", "大小", "品质", "来源",
+        ],
+        start,
+        items.iter().map(|it| {
+            [
+                it.song.title.clone(),
+                it.song.singer_text(),
+                it.song.album.clone(),
+                fmt_duration(it.song.interval),
+                it.resolved.probe.ext.clone(),
+                fmt_size(it.resolved.probe.size),
+                it.resolved.quality.clone(),
+                source_text(it),
+            ]
+        }),
+    );
+}
+
 /// 来源列：音源·接口；从其他音源补的链接标「补」。
-pub fn source_text(it: &Item) -> String {
+fn source_text(it: &Item) -> String {
     match it.resolved.fallback {
         Some(k) => format!("{}·{}（补）", k.label(), it.resolved.via),
         None => format!("{}·{}", it.song.source.label(), it.resolved.via),
     }
 }
 
-pub fn select_label(i: usize, it: &Item) -> String {
+fn item_label(i: usize, it: &Item) -> String {
     format!(
         "{:>2}. {} - {} 《{}》 [{} {} {}]",
         i + 1,
@@ -68,14 +81,18 @@ pub fn select_label(i: usize, it: &Item) -> String {
     )
 }
 
-/// 交互多选；返回选中的下标。用户取消时返回空。
-pub fn choose(items: &[Item], all_selected: bool) -> Result<Vec<usize>> {
-    let defaults: Vec<usize> = if all_selected {
-        (0..items.len()).collect()
-    } else {
-        vec![]
-    };
-    multi_select(item_labels(items), &defaults)
+fn item_labels(items: &[Item]) -> Vec<String> {
+    items
+        .iter()
+        .enumerate()
+        .map(|(i, it)| item_label(i, it))
+        .collect()
+}
+
+/// 歌曲多选，默认全选；返回选中的下标。用户取消时返回空。
+pub fn choose_items(items: &[Item]) -> Result<Vec<usize>> {
+    let all: Vec<usize> = (0..items.len()).collect();
+    select_many("选择要下载的歌曲：", item_labels(items), &all)
 }
 
 /// 搜索结果的交互多选：`picked` 预先勾选；`more` 为 Some(N) 时末尾加一项「加载下一页」。
@@ -89,7 +106,7 @@ pub fn choose_paged(
     if let Some(n) = more {
         labels.push(format!("▶ 加载下一页（每个音源再取 {n} 条）"));
     }
-    let mut chosen = multi_select(labels, picked)?;
+    let mut chosen = select_many("选择要下载的歌曲：", labels, picked)?;
     let load_more = more.is_some() && chosen.last() == Some(&items.len());
     if load_more {
         chosen.pop();
@@ -97,30 +114,55 @@ pub fn choose_paged(
     Ok((chosen, load_more))
 }
 
-pub fn item_labels(items: &[Item]) -> Vec<String> {
-    items
-        .iter()
-        .enumerate()
-        .map(|(i, it)| select_label(i, it))
-        .collect()
+/// 选择多个集合（歌手的专辑、用户的歌单）：`yes` 时全选；非交互环境打印 `hint` 后返回 None；
+/// 否则交互多选，默认不选（避免误下一大批）。
+pub fn choose_collections(
+    yes: bool,
+    prompt: &str,
+    labels: Vec<String>,
+    hint: &str,
+) -> Result<Option<Vec<usize>>> {
+    if yes {
+        return Ok(Some((0..labels.len()).collect()));
+    }
+    if !interactive() {
+        eprintln!("{hint}");
+        return Ok(None);
+    }
+    select_many(prompt, labels, &[]).map(Some)
 }
 
-/// 返回选中的下标（升序）；用户取消时返回空。
-pub fn multi_select(labels: Vec<String>, defaults: &[usize]) -> Result<Vec<usize>> {
-    let picked = MultiSelect::new("选择要下载的歌曲：", labels)
+fn cancelable<T>(r: Result<T, InquireError>, canceled: T) -> Result<T> {
+    match r {
+        Ok(v) => Ok(v),
+        Err(InquireError::OperationCanceled | InquireError::OperationInterrupted) => Ok(canceled),
+        Err(e) => Err(e).context("交互选择失败"),
+    }
+}
+
+/// 单选；返回选中的下标，用户取消时返回 None。
+pub fn select_one(prompt: &str, labels: Vec<String>) -> Result<Option<usize>> {
+    let r = Select::new(prompt, labels)
+        .with_page_size(15)
+        .with_help_message("↑↓ 移动，输入可过滤，回车 确认，Esc 取消")
+        .raw_prompt()
+        .map(|o| Some(o.index));
+    cancelable(r, None)
+}
+
+/// 多选；返回选中的下标（升序），用户取消时返回空。
+pub fn select_many(prompt: &str, labels: Vec<String>, defaults: &[usize]) -> Result<Vec<usize>> {
+    let r = MultiSelect::new(prompt, labels)
         .with_page_size(15)
         .with_default(defaults)
         .with_help_message("↑↓ 移动，空格 选择，→ 全选，← 全不选，输入可过滤，回车 确认，Esc 取消")
-        .raw_prompt();
-    match picked {
-        Ok(opts) => {
+        .raw_prompt()
+        .map(|opts| {
             let mut idx: Vec<usize> = opts.into_iter().map(|o| o.index).collect();
             idx.sort_unstable();
-            Ok(idx)
-        }
-        Err(InquireError::OperationCanceled | InquireError::OperationInterrupted) => Ok(vec![]),
-        Err(e) => Err(e).context("交互选择失败"),
-    }
+            idx
+        });
+    cancelable(r, vec![])
 }
 
 pub fn display_dir(p: &Path) -> String {

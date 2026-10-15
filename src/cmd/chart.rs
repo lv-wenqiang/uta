@@ -1,36 +1,32 @@
 //! `uta chart`：排行榜。
 
-use anyhow::{Context, Result};
-use comfy_table::{ContentArrangement, Table, presets::UTF8_FULL_CONDENSED};
-use inquire::{InquireError, Select};
+use anyhow::Result;
 
 use super::collection::{Pick, download_collection};
 use crate::cli::Settings;
 use crate::model::{self, Chart};
 use crate::source::Sources;
-use crate::ui::{interactive, source_flag};
+use crate::ui::{self, interactive, source_flag};
 
-pub fn print_charts(charts: &[Chart]) {
-    let mut table = Table::new();
-    table
-        .load_style(UTF8_FULL_CONDENSED)
-        .set_content_arrangement(ContentArrangement::Dynamic)
-        .set_header(["#", "分组", "榜单", "更新", "曲目数", "id"]);
-    for (i, c) in charts.iter().enumerate() {
-        table.add_row([
-            (i + 1).to_string(),
-            c.group.clone(),
-            c.name.clone(),
-            c.update.clone(),
-            if c.count > 0 {
+fn print_charts(charts: &[Chart]) {
+    ui::print_rows(
+        &["分组", "榜单", "更新", "曲目数", "id"],
+        0,
+        charts.iter().map(|c| {
+            let count = if c.count > 0 {
                 c.count.to_string()
             } else {
                 String::new()
-            },
-            c.id.clone(),
-        ]);
-    }
-    println!("{table}");
+            };
+            [
+                c.group.clone(),
+                c.name.clone(),
+                c.update.clone(),
+                count,
+                c.id.clone(),
+            ]
+        }),
+    );
 }
 
 pub async fn chart(
@@ -68,17 +64,12 @@ pub async fn chart(
                 .iter()
                 .map(|c| format!("{}（{}，{}）", c.name, c.group, c.update))
                 .collect();
-            match Select::new("选择榜单：", labels)
-                .with_page_size(15)
-                .with_help_message("↑↓ 移动，输入可过滤，回车 确认，Esc 取消")
-                .raw_prompt()
-            {
-                Ok(o) => &charts[o.index],
-                Err(InquireError::OperationCanceled | InquireError::OperationInterrupted) => {
+            match ui::select_one("选择榜单：", labels)? {
+                Some(i) => &charts[i],
+                None => {
                     eprintln!("未选择榜单");
                     return Ok(true);
                 }
-                Err(e) => return Err(e).context("交互选择失败"),
             }
         }
     };

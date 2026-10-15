@@ -7,8 +7,8 @@ use crate::cli::Settings;
 use crate::download::{self, Item};
 use crate::m3u;
 use crate::model::{Song, SourceKind};
-use crate::source::{self, Sources};
-use crate::ui::{choose, interactive, print_table};
+use crate::source::Sources;
+use crate::ui::{choose_items, interactive, print_items};
 
 /// 歌单 / 专辑 / 榜单共用的选项。
 #[derive(Clone, Copy)]
@@ -19,6 +19,15 @@ pub struct Pick {
     pub json: bool,
     /// 不弹出选择，全部下载
     pub yes: bool,
+}
+
+impl Pick {
+    /// 不截取、不输出 JSON、不弹出选择（逐个下载多个集合时用）。
+    pub const ALL: Pick = Pick {
+        num: None,
+        json: false,
+        yes: true,
+    };
 }
 
 /// 歌单 / 专辑共用：解析 → JSON 或表格 → 选择（默认全选）→ 下载到 `<输出目录>/<子目录>/`，
@@ -86,11 +95,11 @@ pub async fn download_collection_in(
         eprintln!("没有可用的结果");
         return Ok(false);
     }
-    print_table(&items, 0);
+    print_items(&items, 0);
     let selected: Vec<Item> = if yes || !interactive() {
         items
     } else {
-        let picked = choose(&items, true)?;
+        let picked = choose_items(&items)?;
         if picked.is_empty() {
             eprintln!("未选择任何歌曲");
             return Ok(true);
@@ -106,7 +115,7 @@ pub async fn playlist(
     pick: Pick,
     settings: &Settings,
 ) -> Result<bool> {
-    let kind = source::detect(input).unwrap_or(settings.source());
+    let kind = settings.source_for(input);
     download_playlist(sources, kind, input, pick, settings).await
 }
 

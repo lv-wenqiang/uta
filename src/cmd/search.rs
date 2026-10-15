@@ -10,7 +10,7 @@ use crate::download::Item;
 use crate::merge;
 use crate::model::{Song, SourceKind};
 use crate::source::Sources;
-use crate::ui::{choose_paged, interactive, print_table};
+use crate::ui::{choose_paged, interactive, print_items};
 
 /// 一次搜索的固定参数。
 pub struct SearchQuery<'a> {
@@ -164,7 +164,7 @@ pub async fn search(
     if items.is_empty() {
         no_usable("");
     } else {
-        print_table(&items, 0);
+        print_items(&items, 0);
     }
     if !interactive() {
         if !items.is_empty() {
@@ -194,7 +194,7 @@ pub async fn search(
                         no_usable(&format!("第 {page} 页"));
                     }
                 } else {
-                    print_table(&next.items, items.len());
+                    print_items(&next.items, items.len());
                     items.extend(next.items);
                 }
             }

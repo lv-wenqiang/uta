@@ -1,36 +1,31 @@
 //! `uta album`：搜索或指定专辑后下载。
 
 use anyhow::{Context, Result};
-use comfy_table::{ContentArrangement, Table, presets::UTF8_FULL_CONDENSED};
-use inquire::{InquireError, Select};
 
 use super::collection::{Pick, download_collection};
 use crate::cli::Settings;
 use crate::model::{self, AlbumHit, SourceKind};
 use crate::source::{self, Sources};
-use crate::ui::{interactive, source_flag};
+use crate::ui::{self, interactive, source_flag};
 
-pub fn print_album_table(hits: &[AlbumHit]) {
-    let mut table = Table::new();
-    table
-        .load_style(UTF8_FULL_CONDENSED)
-        .set_content_arrangement(ContentArrangement::Dynamic)
-        .set_header(["#", "专辑", "歌手", "曲目数", "发行日期", "id"]);
-    for (i, h) in hits.iter().enumerate() {
-        table.add_row([
-            (i + 1).to_string(),
-            h.name.clone(),
-            h.singer.clone(),
-            h.song_num.to_string(),
-            h.publish_date.clone(),
-            h.id.clone(),
-        ]);
-    }
-    println!("{table}");
+fn print_album_table(hits: &[AlbumHit]) {
+    ui::print_rows(
+        &["专辑", "歌手", "曲目数", "发行日期", "id"],
+        0,
+        hits.iter().map(|h| {
+            [
+                h.name.clone(),
+                h.singer.clone(),
+                h.song_num.to_string(),
+                h.publish_date.clone(),
+                h.id.clone(),
+            ]
+        }),
+    );
 }
 
 /// 单选一张专辑；取消返回 None。
-pub fn choose_album(hits: &[AlbumHit]) -> Result<Option<usize>> {
+fn choose_album(hits: &[AlbumHit]) -> Result<Option<usize>> {
     let labels: Vec<String> = hits
         .iter()
         .enumerate()
@@ -45,15 +40,7 @@ pub fn choose_album(hits: &[AlbumHit]) -> Result<Option<usize>> {
             )
         })
         .collect();
-    match Select::new("选择专辑：", labels)
-        .with_page_size(15)
-        .with_help_message("↑↓ 移动，输入可过滤，回车 确认，Esc 取消")
-        .raw_prompt()
-    {
-        Ok(o) => Ok(Some(o.index)),
-        Err(InquireError::OperationCanceled | InquireError::OperationInterrupted) => Ok(None),
-        Err(e) => Err(e).context("交互选择失败"),
-    }
+    ui::select_one("选择专辑：", labels)
 }
 
 pub async fn album(
@@ -65,7 +52,7 @@ pub async fn album(
     yes: bool,
     settings: &Settings,
 ) -> Result<bool> {
-    let kind = query.and_then(source::detect).unwrap_or(settings.source());
+    let kind = query.map_or(settings.source(), |q| settings.source_for(q));
     let key = match (mid, query) {
         (Some(m), _) => source::parse_album(kind, m).with_context(|| match kind {
             SourceKind::Qq => format!("--mid 需要 14 位 albummid 或数字 albumID，收到：{m}"),

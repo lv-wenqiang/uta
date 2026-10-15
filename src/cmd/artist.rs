@@ -1,8 +1,6 @@
 //! `uta artist`：歌手的专辑或热门歌曲。
 
 use anyhow::{Context, Result};
-use comfy_table::{ContentArrangement, Table, presets::UTF8_FULL_CONDENSED};
-use inquire::{InquireError, MultiSelect, Select};
 
 use super::album::print_album_header;
 use super::collection::{Pick, download_collection};
@@ -11,7 +9,7 @@ use crate::cli::Settings;
 use crate::model::{self, AlbumKind, AlbumOrder, ArtistAlbum, SingerHit, SourceKind};
 use crate::netease;
 use crate::source::{self, Sources};
-use crate::ui::{interactive, source_flag};
+use crate::ui::{self, interactive, source_flag};
 
 /// 关键词搜索歌手：名字完全一致则直接用；否则交互单选，-y / --json / 非交互时取第 1 个。
 pub async fn pick_singer(
@@ -35,40 +33,28 @@ pub async fn pick_singer(
         .iter()
         .map(|h| format!("{}（专辑 {}，歌曲 {}）", h.name, h.album_num, h.song_num))
         .collect();
-    match Select::new("选择歌手：", labels)
-        .with_page_size(15)
-        .with_help_message("↑↓ 移动，输入可过滤，回车 确认，Esc 取消")
-        .raw_prompt()
-    {
-        Ok(o) => Ok(Some(hits[o.index].clone())),
-        Err(InquireError::OperationCanceled | InquireError::OperationInterrupted) => Ok(None),
-        Err(e) => Err(e).context("交互选择失败"),
-    }
+    Ok(ui::select_one("选择歌手：", labels)?.map(|i| hits[i].clone()))
 }
 
-pub fn print_artist_albums(albums: &[ArtistAlbum]) {
-    let mut table = Table::new();
-    table
-        .load_style(UTF8_FULL_CONDENSED)
-        .set_content_arrangement(ContentArrangement::Dynamic)
-        .set_header(["#", "发行日期", "类型", "专辑", "歌手", "曲目数", "id"]);
-    for (i, a) in albums.iter().enumerate() {
-        table.add_row([
-            (i + 1).to_string(),
-            a.publish_date.clone(),
-            a.album_type.clone(),
-            a.name.clone(),
-            a.singer.clone(),
-            a.song_num.to_string(),
-            a.id.clone(),
-        ]);
-    }
-    println!("{table}");
+fn print_artist_albums(albums: &[ArtistAlbum]) {
+    ui::print_rows(
+        &["发行日期", "类型", "专辑", "歌手", "曲目数", "id"],
+        0,
+        albums.iter().map(|a| {
+            [
+                a.publish_date.clone(),
+                a.album_type.clone(),
+                a.name.clone(),
+                a.singer.clone(),
+                a.song_num.to_string(),
+                a.id.clone(),
+            ]
+        }),
+    );
 }
 
-/// 多选专辑（默认不选，避免误下整个歌手）；取消返回空。
-pub fn choose_albums(albums: &[ArtistAlbum]) -> Result<Vec<usize>> {
-    let labels: Vec<String> = albums
+fn album_labels(albums: &[ArtistAlbum]) -> Vec<String> {
+    albums
         .iter()
         .enumerate()
         .map(|(i, a)| {
@@ -81,16 +67,7 @@ pub fn choose_albums(albums: &[ArtistAlbum]) -> Result<Vec<usize>> {
                 a.song_num
             )
         })
-        .collect();
-    match MultiSelect::new("选择要下载的专辑：", labels)
-        .with_page_size(15)
-        .with_help_message("↑↓ 移动，空格 选择，→ 全选，← 全不选，输入可过滤，回车 确认，Esc 取消")
-        .raw_prompt()
-    {
-        Ok(opts) => Ok(opts.into_iter().map(|o| o.index).collect()),
-        Err(InquireError::OperationCanceled | InquireError::OperationInterrupted) => Ok(vec![]),
-        Err(e) => Err(e).context("交互选择失败"),
-    }
+        .collect()
 }
 
 /// 按类型过滤（空表示不过滤）后截取前 N 张。
@@ -122,8 +99,7 @@ pub struct ArtistArgs<'a> {
 pub async fn artist(sources: &Sources, a: ArtistArgs<'_>, settings: &Settings) -> Result<bool> {
     let kind = a
         .query
-        .and_then(source::detect)
-        .unwrap_or(settings.source());
+        .map_or(settings.source(), |q| settings.source_for(q));
     let (singer_mid, singer_name) = match (a.mid, a.query) {
         (Some(m), _) => (
             source::parse_singer(kind, m).with_context(|| match kind {
@@ -172,21 +148,15 @@ pub async fn artist(sources: &Sources, a: ArtistArgs<'_>, settings: &Settings) -
     }
     eprintln!("{who} 共 {total} 张专辑，列出 {} 张", albums.len());
     print_artist_albums(&albums);
-    let picked: Vec<usize> = if a.yes {
-        (0..albums.len()).collect()
-    } else if !interactive() {
-        eprintln!(
-            "非交互环境，无法选择专辑。可加 -y 下载全部（建议配合 --type / -n 缩小范围），或用 `uta album{} --mid <id>` 下载单张。",
-            source_flag(kind)
-        );
+    let hint = format!(
+        "非交互环境，无法选择专辑。可加 -y 下载全部（建议配合 --type / -n 缩小范围），或用 `uta album{} --mid <id>` 下载单张。",
+        source_flag(kind)
+    );
+    let Some(picked) =
+        ui::choose_collections(a.yes, "选择要下载的专辑：", album_labels(&albums), &hint)?
+    else {
         return Ok(true);
-    } else {
-        choose_albums(&albums)?
     };
-    if picked.is_empty() {
-        eprintln!("未选择任何专辑");
-        return Ok(true);
-    }
     let picked: Vec<&ArtistAlbum> = picked.into_iter().map(|i| &albums[i]).collect();
     let names: Vec<String> = picked.iter().map(|h| h.name.clone()).collect();
     Ok(download_each(&names, ("张", "专辑"), |k| {
@@ -197,12 +167,7 @@ pub async fn artist(sources: &Sources, a: ArtistArgs<'_>, settings: &Settings) -
                 .await?;
             print_album_header(&album);
             let subdir = album.dir_name();
-            let pick = Pick {
-                num: None,
-                json: false,
-                yes: true,
-            };
-            download_collection(sources, album.songs, &subdir, pick, true, settings).await
+            download_collection(sources, album.songs, &subdir, Pick::ALL, true, settings).await
         }
     })
     .await)
