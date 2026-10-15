@@ -13,10 +13,8 @@ use tracing::debug;
 
 use super::Session;
 use super::crypto::eapi_params;
-use crate::model::{
-    Level, ProviderCheck, ResolveOptions, Resolved, Song, below_320k, check_provider,
-};
-use crate::probe::{ProbeResult, probe};
+use crate::model::{Level, ProviderCheck, ResolveOptions, Resolved, Song, check_provider};
+use crate::probe::{ProbeResult, accept};
 
 const PLAYER_URL: &str = "https://interface3.music.163.com/eapi/song/enhance/player/url/v1";
 
@@ -170,23 +168,6 @@ fn resolved(via: &'static str, label: &str, level: Level, probe: ProbeResult) ->
     }
 }
 
-async fn accept(
-    session: &Session,
-    song: &Song,
-    url: &str,
-    third_party: bool,
-) -> Option<ProbeResult> {
-    if !url.starts_with("http") {
-        return None;
-    }
-    let p = probe(&session.client, url).await?;
-    if third_party && below_320k(p.size, song.interval) {
-        debug!(id = %song.id, size = p.size, "低于 320kbps，丢弃");
-        return None;
-    }
-    Some(p)
-}
-
 async fn via_provider(
     session: &Session,
     p: Provider,
@@ -241,7 +222,7 @@ async fn via_provider(
             debug!(id = %song.id, via = p.name(), got, "返回的档位不可用");
             continue;
         };
-        if let Some(pr) = accept(session, song, &url, true).await {
+        if let Some(pr) = accept(&session.client, song, &url, true).await {
             return Some(resolved(p.name(), label, level, pr));
         }
     }
@@ -321,7 +302,7 @@ async fn via_official(session: &Session, song: &Song, max_level: Level) -> Optio
     if level > max_level {
         return None;
     }
-    let p = accept(session, song, url, false).await?;
+    let p = accept(&session.client, song, url, false).await?;
     Some(resolved("官方", label, level, p))
 }
 

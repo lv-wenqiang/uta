@@ -175,11 +175,6 @@ where
     }
 }
 
-/// Python 版的低质过滤：`size*8 < 320000*duration` 视为低质（仅用于第三方接口）。
-pub fn below_320k(size: u64, duration_s: u64) -> bool {
-    (size as u128) * 8 < 320_000u128 * duration_s as u128
-}
-
 /// 专辑搜索结果。
 #[derive(Debug, Clone, Serialize)]
 pub struct AlbumHit {
@@ -442,17 +437,6 @@ mod tests {
         ];
         assert_eq!(main_artist(&songs).as_deref(), Some("周杰伦"));
         assert_eq!(main_artist(&[]), None);
-    }
-
-    #[test]
-    fn filter_320k() {
-        // 夜曲 226s：SQ 无损 26.7MB 通过；128k mp3 3.6MB 不通过
-        assert!(!below_320k(26_691_277, 226));
-        assert!(below_320k(3_630_591, 226));
-        // 320k mp3 正好在阈值附近：9075745*8 = 72.6M >= 72.32M
-        assert!(!below_320k(9_075_745, 226));
-        // 时长未知时不过滤
-        assert!(!below_320k(1, 0));
     }
 
     #[test]

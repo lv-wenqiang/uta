@@ -8,6 +8,8 @@ use reqwest::header::{
 use serde::Serialize;
 use tracing::debug;
 
+use crate::model::Song;
+
 const SNIFF_BYTES: usize = 8192;
 
 /// 无损格式（`--lossless` 判定用）。
@@ -176,6 +178,29 @@ fn size_from_headers(headers: &HeaderMap) -> Option<u64> {
     h(CONTENT_RANGE)
         .and_then(|v| v.rsplit_once('/'))
         .and_then(|(_, total)| total.trim().parse().ok())
+}
+
+/// Python 版的低质过滤：`size*8 < 320000*duration` 视为低质（仅用于第三方接口）。
+pub fn below_320k(size: u64, duration_s: u64) -> bool {
+    (size as u128) * 8 < 320_000u128 * duration_s as u128
+}
+
+/// 验证一个候选直链；第三方接口的结果额外丢弃低于 320kbps 的（接口有时把低档冒充成高档）。
+pub async fn accept(
+    client: &reqwest::Client,
+    song: &Song,
+    url: &str,
+    third_party: bool,
+) -> Option<ProbeResult> {
+    if !url.starts_with("http") {
+        return None;
+    }
+    let p = probe(client, url).await?;
+    if third_party && below_320k(p.size, song.interval) {
+        debug!(id = %song.id, size = p.size, "低于 320kbps，丢弃");
+        return None;
+    }
+    Some(p)
 }
 
 /// 验证直链；无效（非 2xx 或推断不出音频格式）返回 None。
@@ -356,5 +381,16 @@ mod tests {
         assert!(p("flac").is_lossless());
         assert!(!p("ogg").is_lossless());
         assert!(!p("mp3").is_lossless());
+    }
+
+    #[test]
+    fn filter_320k() {
+        // 夜曲 226s：SQ 无损 26.7MB 通过；128k mp3 3.6MB 不通过
+        assert!(!below_320k(26_691_277, 226));
+        assert!(below_320k(3_630_591, 226));
+        // 320k mp3 正好在阈值附近：9075745*8 = 72.6M >= 72.32M
+        assert!(!below_320k(9_075_745, 226));
+        // 时长未知时不过滤
+        assert!(!below_320k(1, 0));
     }
 }

@@ -7,10 +7,8 @@ use tracing::{debug, warn};
 
 use super::Session;
 use super::api::random_guid;
-use crate::model::{
-    Level, ProviderCheck, ResolveOptions, Resolved, Song, below_320k, check_provider,
-};
-use crate::probe::{ProbeResult, probe};
+use crate::model::{Level, ProviderCheck, ResolveOptions, Resolved, Song, check_provider};
+use crate::probe::{ProbeResult, accept};
 
 /// vkeys 品质档（从高到低）。
 const VKEYS_QUALITIES: &[(u32, &str, Level)] = &[
@@ -99,24 +97,6 @@ async fn get_json(session: &Session, url: &str, query: &[(&str, &str)]) -> Optio
     }
 }
 
-/// 取一个候选 URL 并验证，第三方结果额外做低质过滤。
-async fn accept(
-    session: &Session,
-    song: &Song,
-    url: &str,
-    third_party: bool,
-) -> Option<ProbeResult> {
-    if !url.starts_with("http") {
-        return None;
-    }
-    let p = probe(&session.client, url).await?;
-    if third_party && below_320k(p.size, song.interval) {
-        debug!(mid = %song.id, size = p.size, "低于 320kbps，丢弃");
-        return None;
-    }
-    Some(p)
-}
-
 async fn via_vkeys(session: &Session, song: &Song, max_level: Level) -> Option<Resolved> {
     let base = session.config.vkeys.url.trim();
     for &(q, label, level) in VKEYS_QUALITIES.iter().filter(|q| q.2 <= max_level) {
@@ -129,7 +109,7 @@ async fn via_vkeys(session: &Session, song: &Song, max_level: Level) -> Option<R
             debug!(mid = %song.id, q, "vkeys 该档无 url");
             continue;
         };
-        if let Some(p) = accept(session, song, url, true).await {
+        if let Some(p) = accept(&session.client, song, url, true).await {
             return Some(resolved(Source::Vkeys, label, level, p));
         }
         debug!(mid = %song.id, q, "vkeys 链接无效");
@@ -210,7 +190,7 @@ async fn tang_json(session: &Session, mid: &str) -> Option<Value> {
 async fn via_tang(session: &Session, song: &Song, max_level: Level) -> Option<Resolved> {
     let v = tang_json(session, &song.id).await?;
     for (label, level, url) in tang_urls(&v, max_level) {
-        if let Some(p) = accept(session, song, &url, true).await {
+        if let Some(p) = accept(&session.client, song, &url, true).await {
             return Some(resolved(Source::Tang, label, level, p));
         }
     }
@@ -305,7 +285,7 @@ async fn via_official(session: &Session, song: &Song, max_level: Level) -> Optio
         .into_iter()
         .filter(|u| u.1 <= max_level)
     {
-        if let Some(p) = accept(session, song, &url, false).await {
+        if let Some(p) = accept(&session.client, song, &url, false).await {
             return Some(resolved(Source::Official, label, level, p));
         }
     }
