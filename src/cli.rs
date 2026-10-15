@@ -95,6 +95,8 @@ pub struct Settings {
     pub archive: Option<std::sync::Arc<archive::Archive>>,
     /// 集合下载后写 `.m3u8`
     pub m3u: bool,
+    /// 只统计要下载的新歌，不解析、不下载（`uta sync --dry-run`）
+    pub dry_run: bool,
 }
 
 #[derive(Subcommand)]
@@ -286,6 +288,45 @@ pub enum Command {
         #[arg(long, value_name = "FILE")]
         report: Option<PathBuf>,
     },
+    /// 同步配置文件里的订阅（[[sync]]：歌单 / 榜单 / 专辑 / 歌手热门 / 用户歌单），只下载新歌
+    Sync {
+        /// 只同步这些订阅（名字或序号）；不写为全部
+        #[arg(value_name = "NAME")]
+        only: Vec<String>,
+        /// 列出全部订阅
+        #[arg(long, conflicts_with = "dry_run")]
+        list: bool,
+        /// 只显示每条订阅有几首新歌，不下载
+        #[arg(long)]
+        dry_run: bool,
+        /// 只保留无损结果
+        #[arg(long)]
+        lossless: bool,
+        /// 不从其他音源补链接
+        #[arg(long)]
+        no_fallback: bool,
+        /// 最高音质档位 [默认: master]
+        #[arg(short = 'q', long, value_enum)]
+        max_quality: Option<Level>,
+        /// 解析并发数 [默认: 8]
+        #[arg(short = 'j', long, value_parser = clap::value_parser!(u16).range(1..=64))]
+        jobs: Option<u16>,
+        /// 下载并发数 [默认: 4]
+        #[arg(short = 'J', long, value_parser = clap::value_parser!(u16).range(1..=16))]
+        download_jobs: Option<u16>,
+        /// 运行结束时把汇总写成 JSON（- 为标准输出）[默认: 配置 [defaults] report]
+        #[arg(long, value_name = "FILE")]
+        report: Option<PathBuf>,
+    },
+    /// 离线查找重复歌曲（同歌名、同歌手、时长相近），列出各版本并标出建议保留的；不改动文件
+    Dupes {
+        /// 文件或目录（目录递归）
+        #[arg(required = true, value_name = "PATH")]
+        paths: Vec<PathBuf>,
+        /// 只输出 JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// 检查各音源的搜索、歌词与每个取链接口是否可用
     Doctor {
         /// 要检查的音源（逗号分隔，如 -s qq,163）[默认: 与其他命令相同，即 [defaults] source，未配置为 qq]
@@ -368,14 +409,8 @@ impl CommonArgs {
             .map(|p| archive::Archive::load(&p).map(std::sync::Arc::new))
             .transpose()?,
             m3u: d.m3u.unwrap_or(false),
+            dry_run: false,
         })
-    }
-
-    /// `--report`，未给出时用配置 `[defaults] report`。
-    pub fn report_path(&self, d: &Defaults) -> Option<PathBuf> {
-        self.report
-            .clone()
-            .or_else(|| d.report.as_deref().map(expand_home))
     }
 
     /// 命令行 `--name` 同时用于单曲与带曲序的歌；配置文件可分别指定。
@@ -441,30 +476,34 @@ impl Settings {
     }
 }
 
-/// 本次运行要写的汇总文件：下载类命令的 `--report` / `[defaults] report`；`--json` 时不写。
+/// 本次运行要写的汇总文件：下载类命令的 `--report` / `[defaults] report`；
+/// `--json`、`--dry-run`、`--list` 这类不下载的运行不写。
 pub fn report_path_for(cmd: &Command, d: &Defaults) -> Option<PathBuf> {
-    let (common, json) = match cmd {
+    let (report, skip) = match cmd {
         Command::Search { common, json, .. }
         | Command::Playlist { common, json, .. }
         | Command::Album { common, json, .. }
         | Command::Artist { common, json, .. }
         | Command::Chart { common, json, .. }
-        | Command::User { common, json, .. } => (common, *json),
-        Command::Get { common, .. } => (common, false),
+        | Command::User { common, json, .. } => (&common.report, *json),
+        Command::Get { common, .. } => (&common.report, false),
         Command::Upgrade {
             report, dry_run, ..
-        } => {
-            return if *dry_run {
-                None
-            } else {
-                report
-                    .clone()
-                    .or_else(|| d.report.as_deref().map(expand_home))
-            };
-        }
+        } => (report, *dry_run),
+        Command::Sync {
+            report,
+            dry_run,
+            list,
+            ..
+        } => (report, *dry_run || *list),
         _ => return None,
     };
-    if json { None } else { common.report_path(d) }
+    if skip {
+        return None;
+    }
+    report
+        .clone()
+        .or_else(|| d.report.as_deref().map(expand_home))
 }
 
 /// 音源列表：命令行没给时用配置的默认音源，都没有则为 QQ；去重保序，至少一个。
@@ -500,19 +539,24 @@ mod tests {
     fn report_flag_parses() {
         let c = get_args(&["--report", "-"]);
         assert_eq!(c.report.as_deref(), Some(std::path::Path::new("-")));
-        assert_eq!(
-            c.report_path(&Defaults::default()),
-            Some(PathBuf::from("-"))
-        );
+        let cmd = |args: &[&str]| {
+            let mut v = vec!["uta", "get", "m"];
+            v.extend(args);
+            Cli::parse_from(v).command
+        };
         let d = Defaults {
             report: Some("/r.json".into()),
             ..Defaults::default()
         };
         assert_eq!(
-            get_args(&[]).report_path(&d),
+            report_path_for(&cmd(&[]), &d),
             Some(PathBuf::from("/r.json"))
         );
-        assert_eq!(get_args(&[]).report_path(&Defaults::default()), None);
+        assert_eq!(
+            report_path_for(&cmd(&["--report", "-"]), &d),
+            Some(PathBuf::from("-"))
+        );
+        assert_eq!(report_path_for(&cmd(&[]), &Defaults::default()), None);
     }
 
     #[test]
@@ -526,6 +570,10 @@ mod tests {
         assert_eq!(report_path_for(&cli.command, &d), None);
         let cli = Cli::parse_from(["uta", "upgrade", ".", "--report", "-"]);
         assert_eq!(report_path_for(&cli.command, &d), Some(PathBuf::from("-")));
+        let cli = Cli::parse_from(["uta", "sync", "--dry-run", "--report", "-"]);
+        assert_eq!(report_path_for(&cli.command, &d), None);
+        let cli = Cli::parse_from(["uta", "sync", "--list", "--report", "-"]);
+        assert_eq!(report_path_for(&cli.command, &d), None);
         let cli = Cli::parse_from(["uta", "get", "m", "--report", "r.json"]);
         assert_eq!(
             report_path_for(&cli.command, &d),

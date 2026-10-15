@@ -6,6 +6,7 @@ mod cmd;
 mod config;
 mod doctor;
 mod download;
+mod dupes;
 mod lrc;
 mod m3u;
 mod merge;
@@ -71,6 +72,10 @@ async fn run(cli: Cli) -> Result<bool> {
         clap_complete::generate(*shell, &mut Cli::command(), "uta", &mut std::io::stdout());
         return Ok(true);
     }
+    // 查重是纯本地操作：不需要配置与网络
+    if let Command::Dupes { paths, json } = &cli.command {
+        return cmd::dupes(paths, *json).await;
+    }
     let config = Config::load(cli.config.as_deref())?;
     let resolves = !matches!(cli.command, Command::Tag { .. });
     if resolves && !config.any_third_party() {
@@ -95,6 +100,7 @@ async fn run(cli: Cli) -> Result<bool> {
         breaker::Breakers::load(breaker_path)
     });
     let sources = Sources::new(net::api_client(&proxy)?, &config, proxy, breakers);
+    let sync_entries = config.sync;
     let defaults = config.defaults;
     if let Some(p) = cli::report_path_for(&cli.command, &defaults) {
         report::install(p);
@@ -252,11 +258,37 @@ async fn run(cli: Cli) -> Result<bool> {
             let settings = common.settings(&defaults)?;
             cmd::upgrade(&sources, paths, *dry_run, &settings).await
         }
+        Command::Sync {
+            only,
+            list,
+            dry_run,
+            lossless,
+            no_fallback,
+            max_quality,
+            jobs,
+            download_jobs,
+            report,
+        } => {
+            let common = cli::CommonArgs {
+                lossless: *lossless,
+                no_fallback: *no_fallback,
+                max_quality: *max_quality,
+                jobs: *jobs,
+                download_jobs: *download_jobs,
+                report: report.clone(),
+                ..Default::default()
+            };
+            let mut settings = common.settings(&defaults)?;
+            settings.dry_run = *dry_run;
+            cmd::sync(&sources, &sync_entries, only, *list, settings, &defaults).await
+        }
         Command::Doctor { source } => {
             let kinds = source_list(source, &defaults);
             Ok(doctor::run(&sources, &kinds).await)
         }
-        Command::Config { .. } | Command::Completions { .. } => unreachable!("已在前面处理"),
+        Command::Config { .. } | Command::Completions { .. } | Command::Dupes { .. } => {
+            unreachable!("已在前面处理")
+        }
     };
     // 有失败、Ctrl-C 时也写出已完成的部分
     if let Err(e) = report::finish() {

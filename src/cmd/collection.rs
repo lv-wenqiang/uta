@@ -48,7 +48,7 @@ pub async fn download_collection(
         output: settings.output.join(download::sanitize_filename(subdir)),
         ..settings.clone()
     };
-    let ordered = (settings.m3u && !json).then(|| songs.clone());
+    let ordered = (settings.m3u && !json && !settings.dry_run).then(|| songs.clone());
     let ok = download_collection_in(sources, songs, pick, album, settings).await?;
     if let Some(ordered) = ordered {
         match m3u::write(&settings.output, subdir, &ordered, &settings.naming) {
@@ -76,6 +76,10 @@ pub async fn download_collection_in(
         songs = settings.skip_archived(songs);
         if songs.is_empty() {
             eprintln!("没有需要下载的歌曲");
+            return Ok(true);
+        }
+        if settings.dry_run {
+            eprintln!("{} 首新歌（--dry-run，不下载）", songs.len());
             return Ok(true);
         }
     }

@@ -45,6 +45,19 @@ pub async fn chart(
                 kind.label(),
                 source_flag(kind)
             ),
+            // -y（以及 sync）：取第一个
+            Err(cands) if pick.yes => {
+                let first = charts
+                    .iter()
+                    .find(|c| c.name == cands[0])
+                    .expect("候选来自榜单列表");
+                eprintln!(
+                    "“{q}”匹配到多个榜单（{}），使用第一个：{}",
+                    cands.join("、"),
+                    first.name
+                );
+                first
+            }
             Err(cands) => anyhow::bail!("“{q}”匹配到多个榜单：{}", cands.join("、")),
         },
         None => {

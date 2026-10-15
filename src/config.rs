@@ -20,9 +20,48 @@ pub struct Config {
     pub netease: NeteaseConfig,
     pub defaults: Defaults,
     pub network: NetworkConfig,
+    /// `uta sync` 的订阅
+    pub sync: Vec<SyncEntry>,
     /// 已移除的 xcvts 接口（已下架）：旧配置里的这一段只提示、不报错。
     #[serde(rename = "xcvts")]
     legacy_xcvts: Option<toml::Value>,
+}
+
+/// `[[sync]]` 的订阅类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SyncKind {
+    Playlist,
+    Chart,
+    Album,
+    ArtistTop,
+    User,
+}
+
+/// `uta sync` 的一条订阅。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SyncEntry {
+    /// 别名（`uta sync <名字>` 用）；不写时显示 target
+    #[serde(default)]
+    pub name: Option<String>,
+    pub kind: SyncKind,
+    /// 链接 / id / 榜单名 / 专辑名 / 歌手名 / 用户 id
+    pub target: String,
+    #[serde(default)]
+    pub source: Option<SourceKind>,
+    /// 输出目录，支持 `~/` 开头；默认 [defaults] output
+    #[serde(default)]
+    pub output: Option<String>,
+    /// 前 N 首（artist-top 为热门歌曲数，默认 50；user 为前 N 个歌单）
+    #[serde(default)]
+    pub num: Option<u32>,
+}
+
+impl SyncEntry {
+    pub fn label(&self) -> String {
+        self.name.clone().unwrap_or_else(|| self.target.clone())
+    }
 }
 
 /// 网络设置。
@@ -200,6 +239,47 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_entries_parse() {
+        let c: Config = toml::from_str(
+            r#"
+            [[sync]]
+            kind = "playlist"
+            target = "https://y.qq.com/n/ryqq/playlist/7039749142"
+            [[sync]]
+            name = "热歌"
+            kind = "chart"
+            target = "热歌榜"
+            source = "163"
+            output = "~/Music/榜单"
+            num = 50
+            [[sync]]
+            kind = "artist-top"
+            target = "周杰伦"
+        "#,
+        )
+        .unwrap();
+        assert_eq!(c.sync.len(), 3);
+        assert_eq!(c.sync[1].kind, SyncKind::Chart);
+        assert_eq!(c.sync[1].source, Some(SourceKind::Netease));
+        assert_eq!(c.sync[1].num, Some(50));
+        assert_eq!(c.sync[1].label(), "热歌");
+        assert_eq!(c.sync[2].label(), "周杰伦");
+        assert_eq!(c.sync[2].kind, SyncKind::ArtistTop);
+        assert!(Config::default().sync.is_empty());
+    }
+
+    #[test]
+    fn sync_entry_errors() {
+        let bad_kind = toml::from_str::<Config>("[[sync]]\nkind = \"song\"\ntarget = \"x\"");
+        assert!(bad_kind.unwrap_err().to_string().contains("playlist"));
+        assert!(toml::from_str::<Config>("[[sync]]\nkind = \"album\"").is_err());
+        assert!(
+            toml::from_str::<Config>("[[sync]]\nkind = \"album\"\ntarget = \"x\"\nfoo = 1")
+                .is_err()
+        );
+    }
 
     #[test]
     fn parse_full() {

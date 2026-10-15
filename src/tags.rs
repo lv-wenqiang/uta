@@ -277,17 +277,39 @@ pub struct FileInfo {
 
 /// 读取标题、歌手与时长。同步函数。
 pub fn read_info(path: &Path) -> Result<FileInfo> {
+    read_audio(path).map(|(info, _)| info)
+}
+
+/// 音频参数（查重排序用）。
+#[derive(Debug, Default, Clone, Copy)]
+pub struct AudioProps {
+    pub bits: Option<u8>,
+    pub sample_rate: Option<u32>,
+    /// kbps
+    pub bitrate: Option<u32>,
+}
+
+/// 读取标题、歌手、时长与音频参数。同步函数。
+pub fn read_audio(path: &Path) -> Result<(FileInfo, AudioProps)> {
     use lofty::file::TaggedFileExt;
     let f = open(path).context("无法解析音频文件")?;
     let tag = f.primary_tag().or_else(|| f.first_tag());
     let get = |v: Option<std::borrow::Cow<'_, str>>| {
         v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
     };
-    Ok(FileInfo {
-        title: tag.and_then(|t| get(t.title())),
-        artist: tag.and_then(|t| get(t.artist())),
-        duration: f.properties().duration().as_secs(),
-    })
+    let p = f.properties();
+    Ok((
+        FileInfo {
+            title: tag.and_then(|t| get(t.title())),
+            artist: tag.and_then(|t| get(t.artist())),
+            duration: p.duration().as_secs(),
+        },
+        AudioProps {
+            bits: p.bit_depth(),
+            sample_rate: p.sample_rate(),
+            bitrate: p.audio_bitrate(),
+        },
+    ))
 }
 
 /// 文件能否被 lofty 解析。
