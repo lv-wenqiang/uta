@@ -46,7 +46,7 @@
 8. 下载请求用"连接 5s + 读取空闲 15s"代替 15s 总超时（单首可达 200MB）；目标文件已存在则跳过（Python 是另存为 `(1)`）。
 9. 例外接入 L2 的 tang 作为无损备用源（L1 中 xcvts、317ak、xingmian 均已失效，只剩 vkeys）；tang 有并发与配额限流，见协议文档。
 10. 断点续传：`.part` + `.part.etag`，`Range` + `If-Range`；下载失败与 Ctrl-C 保留 `.part`。
-11. 网易云：不用 musicdl 自带的默认 `MUSIC_U` Cookie（不做登录）；第三方只接无 key 的 tmetu / chksz / jfjt（tmetu 上游被风控时熔断），
+11. 网易云：不用 musicdl 自带的默认 `MUSIC_U` Cookie（不做登录）；第三方只接无 key 的 tmetu / chksz / jfjt / yutangxiaowu / cocodownloader / bugpk（被风控或重试后仍连不上时熔断；接口定义集中在 `netease/third_party.rs`），
     不接需要 key 或动态密钥的；拿到无损及以上即停。
 
 ## 里程碑

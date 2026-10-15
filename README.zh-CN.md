@@ -240,7 +240,8 @@ Linux 上配置文件为 `~/.config/uta/config.toml`（其他系统为对应的�
 
 - `[vkeys]` / `[tang]`：QQ 的第三方接口。vkeys 为主；tang 是 vkeys 拿不到无损时的备用源（有限流，适合偶尔补几首）。
   不配置时只走官方接口（通常拿不到无损）。
-- `[netease.tmetu]` / `[netease.chksz]` / `[netease.jfjt]`：网易云的第三方接口（均无需 key）。
+- `[netease.tmetu]` / `[netease.chksz]` / `[netease.jfjt]` / `[netease.yutangxiaowu]` / `[netease.cocodownloader]` / `[netease.bugpk]`：
+  网易云的第三方接口（均无需 key），按这个顺序尝试；连不上或被风控的接口本次运行自动停用。
   不配置时只有官方接口（免登录只给免费歌 320k，付费歌拿不到）。
 - `[defaults]`：`source`、`output`、`max_quality`、`jobs`、`download_jobs`、`name`、`album_name`、`archive`、`m3u` 的默认值。
   `source = "163"` 把默认音源改为网易云；`source = ["qq", "163"]` 让 search 默认搜两个音源（其他命令用第一个）。
@@ -251,7 +252,7 @@ Linux 上配置文件为 `~/.config/uta/config.toml`（其他系统为对应的�
 | 方面 | 选择 |
 |---|---|
 | 搜索 | QQ 官方 `musicu.fcg` `DoSearchForQQMusicMobile`；网易 `cloudsearch/pc` |
-| 取直链 | QQ：第三方（vkeys → tang）优先，官方 `GetVkey` 兜底；网易：第三方（tmetu → chksz → jfjt）优先，官方 eapi 兜底 |
+| 取直链 | QQ：第三方（vkeys → tang）优先，官方 `GetVkey` 兜底；网易：第三方（tmetu → chksz → jfjt → yutangxiaowu → cocodownloader → bugpk）优先，官方 eapi 兜底 |
 | 并发 | tokio，所有结果并行解析（Python 版同页串行，慢的根源） |
 | TLS | rustls（不依赖 OpenSSL，可 musl 全静态） |
 | 标签 | lofty |

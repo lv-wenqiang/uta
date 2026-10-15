@@ -1,11 +1,9 @@
-//! 网易云取下载直链：无 key 的第三方（tmetu → chksz → jfjt）优先，官方 eapi `player/url/v1` 兜底。
+//! 网易云取下载直链：无 key 的第三方优先（接口见 `third_party.rs`），官方 eapi `player/url/v1` 兜底。
 //!
 //! 实测 2026-10-09：官方接口免登录时，付费歌（fee=1）返回 code=-110 无链接，
 //! 免费歌（fee=0/8）最高给 exhigh（MP3 320k）。第三方对付费歌也能给出无损及以上，
-//! 链接都是网易官方 CDN（m*.music.126.net），支持 Range/ETag：
-//! - tmetu：全部档位（含 jymaster）；上游账号被风控时返回 code=500"请完成验证操作"，本次运行熔断。
-//! - chksz：全部档位；该档不可用时 HTTP 404，降档重试。
-//! - jfjt：最快（~0.4s），自动降到可用档位（实测 jymaster → jyeffect）。
+//! 链接都是网易官方 CDN（m*.music.126.net），支持 Range/ETag。
+//! 第三方接口上游被风控，或重试后仍超时 / 连不上时熔断，本次运行不再请求。
 
 use rand::RngExt;
 use serde_json::{Value, json};
@@ -13,6 +11,7 @@ use tracing::debug;
 
 use super::Session;
 use super::crypto::eapi_params;
+use super::third_party::{PROVIDERS, Provider, Reply, normalize_level};
 use crate::model::{Level, ProviderCheck, ResolveOptions, Resolved, Song, check_provider};
 use crate::probe::{ProbeResult, accept};
 
@@ -36,115 +35,9 @@ const THIRD_PARTY_TRY: &[&str] = &[
     "jymaster", "sky", "jyeffect", "hires", "lossless", "exhigh", "standard",
 ];
 
-/// 网易的无 key 第三方接口。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Provider {
-    Tmetu,
-    Chksz,
-    Jfjt,
-}
-
-impl Provider {
-    pub const ALL: [Provider; 3] = [Provider::Tmetu, Provider::Chksz, Provider::Jfjt];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Provider::Tmetu => "tmetu",
-            Provider::Chksz => "chksz",
-            Provider::Jfjt => "jfjt",
-        }
-    }
-
-    fn base(self, session: &Session) -> &str {
-        let c = &session.config;
-        match self {
-            Provider::Tmetu => &c.tmetu.url,
-            Provider::Chksz => &c.chksz.url,
-            Provider::Jfjt => &c.jfjt.url,
-        }
-        .trim()
-    }
-
-    fn request(
-        self,
-        session: &Session,
-        base: &str,
-        id: &str,
-        level: &str,
-    ) -> reqwest::RequestBuilder {
-        let c = &session.client;
-        match self {
-            Provider::Tmetu => c
-                .get(base)
-                .header("Referer", "https://music.tmetu.cn/")
-                .query(&[
-                    ("miss", "songAll"),
-                    ("id", id),
-                    ("level", level),
-                    ("withLyric", "false"),
-                ]),
-            Provider::Chksz => c
-                .get(base)
-                .header("Referer", "https://cp.chksz.top/")
-                .header("Origin", "https://cp.chksz.top")
-                .query(&[("id", id), ("level", level)]),
-            Provider::Jfjt => c
-                .post(base)
-                .header("Referer", "https://dm.jfjt.cc/")
-                .form(&[("url", id), ("level", level), ("type", "json")]),
-        }
-    }
-}
-
-/// 第三方单次请求的结果。
-#[derive(Debug, PartialEq, Eq)]
-pub enum Reply {
-    /// (直链, 实际档位)
-    Got(String, String),
-    /// 这一档没有，可以降档再试
-    Lower,
-    /// 歌曲不存在或接口不可用，不再请求该接口
-    Stop,
-    /// 接口上游被风控，本次运行不再使用
-    Broken,
-}
-
-/// 解析第三方响应（HTTP 状态码 + JSON）。
-pub fn parse_reply(p: Provider, status: u16, v: &Value) -> Reply {
-    let s = |ptr: &str| {
-        v.pointer(ptr)
-            .and_then(Value::as_str)
-            .filter(|x| !x.is_empty())
-    };
-    let code = |k: &str| v.get(k).and_then(Value::as_i64);
-    match p {
-        Provider::Tmetu => {
-            if code("code") == Some(200) {
-                return match s("/data/audioUrl") {
-                    Some(u) => Reply::Got(u.into(), s("/data/level").unwrap_or_default().into()),
-                    None => Reply::Lower,
-                };
-            }
-            // 实测：{"code":500,"message":"获取歌曲详情失败: 请完成验证操作","extra":{"needVerify":true}}
-            let verify = v.pointer("/extra/needVerify").and_then(Value::as_bool) == Some(true)
-                || s("/message").is_some_and(|m| m.contains("验证"));
-            if verify { Reply::Broken } else { Reply::Stop }
-        }
-        Provider::Chksz => match (status, s("/data/url")) {
-            (200, Some(u)) => Reply::Got(u.into(), s("/data/level").unwrap_or_default().into()),
-            // 实测该档不可用：HTTP 404 "song may be unavailable at this quality level"
-            (404, _) => Reply::Lower,
-            _ => Reply::Stop,
-        },
-        Provider::Jfjt => match (code("status"), s("/data/url")) {
-            (Some(200), Some(u)) => {
-                Reply::Got(u.into(), s("/data/level").unwrap_or_default().into())
-            }
-            // 实测不存在的歌：{"status":404,"success":false,"message":"未找到歌曲信息"}
-            _ => Reply::Stop,
-        },
-    }
-}
+/// 熔断原因。
+const BROKEN_VERIFY: &str = "上游需要验证（被风控）";
+const BROKEN_UNREACHABLE: &str = "重试后仍超时或连不上";
 
 /// 第三方拿到这些格式时视为足够，不再走官方接口。
 const SUFFICIENT_EXTS: &[&str] = &["flac"];
@@ -170,76 +63,93 @@ fn resolved(via: &'static str, label: &str, level: Level, probe: ProbeResult) ->
 
 async fn via_provider(
     session: &Session,
-    p: Provider,
+    p: &Provider,
     song: &Song,
     max_level: Level,
 ) -> Option<Resolved> {
-    let base = p.base(session);
+    let base = p.base(&session.config);
     let mut tried_got = std::collections::HashSet::new();
-    for &want in THIRD_PARTY_TRY
-        .iter()
-        .filter(|l| level_info(l).is_some_and(|(_, lv)| lv <= max_level))
-    {
-        if session.is_broken(p) {
+    // 自动降档的接口返回过的最高档：更高的请求档不必再问
+    let mut ceiling = max_level;
+    for &want in THIRD_PARTY_TRY.iter() {
+        if level_info(want).is_none_or(|(_, lv)| lv > ceiling) {
+            continue;
+        }
+        if session.broken_reason(p.name).is_some() {
             return None;
         }
-        let (status, v) = match crate::net::send(p.request(session, base, &song.id, want)).await {
+        let req = p.request(&session.client, base, &song.id, want);
+        let (status, v) = match crate::net::send(req).await {
             Ok(r) => {
                 let status = r.status().as_u16();
                 match r.json::<Value>().await {
                     Ok(v) => (status, v),
                     Err(e) => {
-                        debug!(id = %song.id, via = p.name(), "响应不是 JSON: {e}");
+                        debug!(id = %song.id, via = p.name, "响应不是 JSON: {e}");
                         return None;
                     }
                 }
             }
             Err(e) => {
-                debug!(id = %song.id, via = p.name(), "请求失败: {e}");
+                debug!(id = %song.id, via = p.name, "请求失败: {e}");
+                // 重试后仍超时 / 连不上：接口多半整体不可用，别让后面每首歌再等一轮
+                if e.is_timeout() || e.is_connect() {
+                    session.mark_broken(p.name, BROKEN_UNREACHABLE);
+                }
                 return None;
             }
         };
-        let (url, got) = match parse_reply(p, status, &v) {
-            Reply::Got(u, g) => (u, if g.is_empty() { want.to_string() } else { g }),
+        let (url, raw) = match p.parse(status, &v) {
+            Reply::Got(u, g) => (u, g),
             Reply::Lower => {
-                debug!(id = %song.id, via = p.name(), want, "该档无链接，降档");
+                debug!(id = %song.id, via = p.name, want, "该档无链接，降档");
                 continue;
             }
             Reply::Stop => {
-                debug!(id = %song.id, via = p.name(), %status, "无此歌曲或接口不可用");
+                debug!(id = %song.id, via = p.name, %status, "无此歌曲或接口不可用");
                 return None;
             }
             Reply::Broken => {
-                session.mark_broken(p);
+                session.mark_broken(p.name, BROKEN_VERIFY);
                 return None;
             }
         };
-        // 自动降档的接口会对多个请求档返回同一档，不重复验证
-        if !tried_got.insert(got.clone()) {
-            continue;
-        }
-        let Some((label, level)) = level_info(&got).filter(|(_, lv)| *lv <= max_level) else {
-            debug!(id = %song.id, via = p.name(), got, "返回的档位不可用");
+        let got = if raw.is_empty() {
+            Some(want)
+        } else {
+            normalize_level(&raw)
+        };
+        let Some((got, (label, level))) = got.and_then(|g| Some((g, level_info(g)?))) else {
+            debug!(id = %song.id, via = p.name, raw, "返回的档位认不出");
             continue;
         };
+        ceiling = ceiling.min(level);
+        // 自动降档的接口会对多个请求档返回同一档，不重复验证
+        if !tried_got.insert(got) {
+            continue;
+        }
+        if level > max_level {
+            debug!(id = %song.id, via = p.name, got, "返回的档位高于上限");
+            continue;
+        }
         if let Some(pr) = accept(&session.client, song, &url, true).await {
-            return Some(resolved(p.name(), label, level, pr));
+            return Some(resolved(p.name, label, level, pr));
         }
     }
     None
 }
 
-/// 第三方：tmetu → chksz → jfjt。拿到无损及以上即停；否则继续问下一个，取档位最高的。
+/// 第三方：按 [`PROVIDERS`] 的顺序。拿到无损及以上即停；否则继续问下一个，取档位最高的。
 async fn via_third_party(session: &Session, song: &Song, max_level: Level) -> Option<Resolved> {
     let mut best: Option<Resolved> = None;
-    for p in Provider::ALL {
+    for p in PROVIDERS {
         if best
             .as_ref()
             .is_some_and(|b| b.level >= Level::Sq.min(max_level))
         {
             break;
         }
-        if p.base(session).is_empty() {
+        if p.base(&session.config).is_empty() {
             continue;
         }
         if let Some(r) = via_provider(session, p, song, max_level).await
@@ -309,10 +219,10 @@ async fn via_official(session: &Session, song: &Song, max_level: Level) -> Optio
 /// 逐个检查取链接口（`uta doctor`）：第三方用付费歌 `paid`，官方用免费歌 `free`（免登录拿不到付费歌）。
 pub async fn check(session: &Session, paid: &Song, free: &Song) -> Vec<ProviderCheck> {
     let max = Level::Master;
-    let third = futures::future::join_all(Provider::ALL.map(|p| {
+    let third = futures::future::join_all(PROVIDERS.iter().map(|p| {
         check_provider(
-            p.name(),
-            !p.base(session).is_empty(),
+            p.name,
+            !p.base(&session.config).is_empty(),
             via_provider(session, p, paid, max),
         )
     }));
@@ -321,9 +231,9 @@ pub async fn check(session: &Session, paid: &Song, free: &Song) -> Vec<ProviderC
         check_provider("官方", true, via_official(session, free, max))
     );
     let mut out: Vec<ProviderCheck> = third;
-    for (c, p) in out.iter_mut().zip(Provider::ALL) {
-        if c.result.is_none() && session.is_broken(p) {
-            c.note = Some("上游需要验证（被风控）".into());
+    for (c, p) in out.iter_mut().zip(PROVIDERS) {
+        if c.result.is_none() {
+            c.note = session.broken_reason(p.name).map(str::to_string);
         }
     }
     out.push(official);
@@ -367,37 +277,51 @@ mod tests {
         assert_eq!(official_level(Level::Hq), "exhigh");
     }
 
-    #[test]
-    fn replies() {
-        use Provider::*;
-        // 均为实测响应（2026-10-09，节选）
-        let got = |u: &str, l: &str| Reply::Got(u.into(), l.into());
-        let tm_ok = json!({"code": 200, "data": {"audioUrl": "https://m8.music.126.net/a.flac", "level": "jymaster"}});
-        assert_eq!(
-            parse_reply(Tmetu, 200, &tm_ok),
-            got("https://m8.music.126.net/a.flac", "jymaster")
+    /// 接口超时（本地服务器只收连接不回应）：重试后熔断，之后不再请求。
+    #[tokio::test]
+    async fn unreachable_provider_is_broken() {
+        use crate::config::{EndpointConfig, NeteaseConfig};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((sock, _)) = listener.accept().await {
+                held.push(sock);
+            }
+        });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_millis(300))
+            .build()
+            .unwrap();
+        let session = Session::new(
+            client,
+            NeteaseConfig {
+                jfjt: EndpointConfig {
+                    url: format!("http://{addr}/"),
+                },
+                ..NeteaseConfig::default()
+            },
         );
-        let tm_404 =
-            json!({"status": "error", "code": 404, "message": "未找到歌曲信息", "data": null});
-        assert_eq!(parse_reply(Tmetu, 200, &tm_404), Reply::Stop);
-        let tm_verify = json!({"status": "error", "code": 500, "message": "获取歌曲详情失败: 请完成验证操作",
-            "data": null, "extra": {"source": "netease", "needVerify": true}});
-        assert_eq!(parse_reply(Tmetu, 200, &tm_verify), Reply::Broken);
-        let ck_ok = json!({"code": 200, "msg": "success", "data": {"url": "https://m7.music.126.net/b", "level": "jymaster", "size": "170686944"}});
-        assert_eq!(
-            parse_reply(Chksz, 200, &ck_ok),
-            got("https://m7.music.126.net/b", "jymaster")
+        let song = Song {
+            id: "1".into(),
+            ..Song::default()
+        };
+        assert!(
+            via_third_party(&session, &song, Level::Master)
+                .await
+                .is_none()
         );
-        let ck_404 = json!({"code": 404, "msg": "Music URL not found, song may be unavailable at this quality level"});
-        assert_eq!(parse_reply(Chksz, 404, &ck_404), Reply::Lower);
-        assert_eq!(parse_reply(Chksz, 500, &json!({})), Reply::Stop);
-        let jf_ok = json!({"status": 200, "success": true, "data": {"url": "http://m7.music.126.net/c", "level": "jyeffect", "size": "95.25MB"}});
-        assert_eq!(
-            parse_reply(Jfjt, 200, &jf_ok),
-            got("http://m7.music.126.net/c", "jyeffect")
+        assert_eq!(session.broken_reason("jfjt"), Some(BROKEN_UNREACHABLE));
+        assert_eq!(session.broken_reason("chksz"), None);
+        // 熔断后直接跳过，不再等超时
+        let start = std::time::Instant::now();
+        assert!(
+            via_third_party(&session, &song, Level::Master)
+                .await
+                .is_none()
         );
-        let jf_404 = json!({"status": 404, "success": false, "message": "未找到歌曲信息"});
-        assert_eq!(parse_reply(Jfjt, 200, &jf_404), Reply::Stop);
+        assert!(start.elapsed() < std::time::Duration::from_millis(100));
     }
 
     #[test]

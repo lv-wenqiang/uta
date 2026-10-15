@@ -10,6 +10,7 @@ pub mod lyric;
 pub mod playlist;
 pub mod resolve;
 pub mod search;
+pub mod third_party;
 pub mod toplist;
 pub mod user;
 
@@ -27,8 +28,8 @@ const HOSTS: &[&str] = &["music.163.com", "163cn.tv"];
 pub struct Session {
     pub client: reqwest::Client,
     pub config: NeteaseConfig,
-    /// 上游被风控的第三方接口（本次运行不再请求）
-    broken: std::sync::Mutex<Vec<resolve::Provider>>,
+    /// 熔断的第三方接口：(接口名, 原因)，本次运行不再请求
+    broken: std::sync::Mutex<Vec<(&'static str, &'static str)>>,
 }
 
 impl Session {
@@ -40,19 +41,18 @@ impl Session {
         }
     }
 
-    pub fn is_broken(&self, p: resolve::Provider) -> bool {
-        self.broken.lock().expect("熔断锁").contains(&p)
+    /// 某个第三方接口被熔断的原因；没熔断返回 None。
+    pub fn broken_reason(&self, p: &str) -> Option<&'static str> {
+        let b = self.broken.lock().expect("熔断锁");
+        b.iter().find(|(n, _)| *n == p).map(|&(_, why)| why)
     }
 
     /// 熔断某个第三方接口；只在第一次时提示。
-    pub fn mark_broken(&self, p: resolve::Provider) {
+    pub fn mark_broken(&self, p: &'static str, why: &'static str) {
         let mut b = self.broken.lock().expect("熔断锁");
-        if !b.contains(&p) {
-            b.push(p);
-            tracing::warn!(
-                "网易云第三方接口 {} 的上游需要验证，本次运行不再使用",
-                p.name()
-            );
+        if b.iter().all(|(n, _)| *n != p) {
+            b.push((p, why));
+            tracing::warn!("网易云第三方接口 {p}：{why}，本次运行不再使用");
         }
     }
 

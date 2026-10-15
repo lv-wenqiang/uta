@@ -11,7 +11,7 @@
 search(keyword)
   └─ POST music.163.com/api/cloudsearch/pc（明文）→ result.songs[]
 for each song（并行）:
-  ├─ 第三方：tmetu → chksz → jfjt（无 key；拿到无损及以上即停）
+  ├─ 第三方：tmetu → chksz → jfjt → yutangxiaowu → cocodownloader → bugpk（无 key；拿到无损及以上即停）
   ├─ 官方：POST interface3.music.163.com/eapi/song/enhance/player/url/v1（eapi 加密）
   ├─ probe：HEAD（失败则 GET 8KB 嗅探）
   └─ lyric：POST interface3.music.163.com/api/song/lyric
@@ -87,14 +87,26 @@ download：流式 GET，不需要 Referer；CDN 支持 Range / ETag，可断点�
 | tmetu | `GET https://music.tmetu.cn/api/?miss=songAll&id=&level=&withLyric=false`，Referer `https://music.tmetu.cn/` | `code=200`，`data.audioUrl`、`data.level`、`data.size` | 不存在：`code=404`"未找到歌曲信息" |
 | chksz | `GET https://api.chksz.com/api/163_music?id=&level=`，Referer/Origin `https://cp.chksz.top` | `code=200`，`data.url`、`data.level`、`data.br`、`data.size` | 该档不可用：HTTP 404 |
 | jfjt | `POST https://dm.jfjt.cc/Song_V1`，表单 `url=<id>&level=&type=json`，Referer `https://dm.jfjt.cc/` | `status=200`，`data.url`、`data.level`、`data.size`（"95.25MB"） | 不存在：`status=404` |
+| yutangxiaowu | `GET https://api.yutangxiaowu.cn/api/music/Song_V1?url=<id>&level=&type=json` | 顶层 `status=200`，`url`、`level`（中文，如"无损音质"）、`size`（"54.39MB"） | `status` 不是 200 |
+| cocodownloader | `GET https://cocodownloader.markqq.com/api/url?id=<id>&provider=netease&quality=` | `url`、`type`（"flac"）、`bitrate`（恒为 "2000"），没有档位字段 | 没有 `url` |
+| bugpk | `GET https://api.bugpk.com/api/163_music?ids=<id>&level=&type=json` | 同 yutangxiaowu：顶层 `status`、`url`、`level`（中文）、`size` | 拿不到时给 `music.163.com/song/media/outer/url?id=…` 外链（"标准音质"，`size` 为 "0B"） |
 
 - **tmetu**：上午实测，付费歌《无人知晓》各档都能拿到，jymaster 有 170MB。下午它的上游账号被风控了，返回 `code=500`，提示"请完成验证操作"，`extra.needVerify=true`。Rust 版遇到这种情况会熔断，本次运行只告警一次，之后不再请求它。
 - **chksz**：付费歌能拿到 jymaster（170MB，4.7Mbps），单次约 1.5s。
 - **jfjt**：单次约 0.4s，最快。请求 jymaster 时会自动降档，返回 jyeffect（95MB）。
+- **yutangxiaowu**（2026-10-15 实测）：约 0.7s，测多次都稳。会自动降档，上限是无损：请求 jymaster / hires 都返回 lossless（付费歌《无人知晓》FLAC 54.4MB）。
+  `level` 返回中文说明（"无损音质""极高音质"），Rust 版统一换成接口档位名。
+- **cocodownloader**（2026-10-15 实测）：约 1.1s，稳。忽略 `quality` 参数，任何档都返回同一个无损 FLAC；没有档位字段，按 `type` 定档（flac 记为无损，mp3 记为 320k）。
+  所以 `-q hq` 及以下时它的结果超出上限，用不上。
+- **bugpk**：之前实测能给付费歌 jymaster（170.7MB），但单次 1.3–12.5s，常超过 15s。2026-10-15 再测：付费歌各档都只给外链，响应 12–25s 或 TLS 握手超时。
+  外链对付费歌是试听或 404，Rust 版视为没有链接。因为太慢，排在最后。
+- **熔断**：tmetu 上游被风控，或任何第三方接口重试后仍超时 / 连不上（`net::send` 共 3 次尝试）时，本次运行熔断该接口，只告警一次。
+  bugpk 这类整体不可用的接口不会拖慢后面的每一首歌；`uta doctor` 会显示熔断原因。
 - **kangqiovo**（`ncm.kangqiovo.com/Song_V1`）：和 jfjt 是同一套后端，没有接入。
 - **其他**：xiaoqin 需要先调 `/api/ip`；vincentzyu233 返回 `url` 为空；znnu 需要 HMAC 和 AES-GCM，而且密钥要从接口动态获取。这几个都没有接入。
-- **Rust 版顺序**：tmetu → chksz → jfjt。
-  - 每个接口从上限档位往下试。
+- **Rust 版顺序**：tmetu → chksz → jfjt → yutangxiaowu → cocodownloader → bugpk。代码里每个接口是 `third_party.rs` 中的一节（配置项、请求、解析），登记在 `PROVIDERS` 里。
+  - 每个接口从上限档位往下试。会自动降档的接口（jfjt、yutangxiaowu）返回较低档后，跳过比它高的请求档。
+  - 返回的档位统一换成接口名：有的给 `jymaster`，有的给中文说明。
   - 拿到无损（sq）及以上就停。
   - 第三方拿到 FLAC 就不再请求官方接口，否则取两边中更大的那个文件。
   - 用 `--lossless` 时，第三方拿不到无损就直接放弃。

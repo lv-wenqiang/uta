@@ -257,7 +257,9 @@ Third-party endpoint URLs are **only** read from the config file and are never c
 
 - `[vkeys]` / `[tang]`: QQ Music third-party endpoints. vkeys is the primary one; tang is a rate-limited fallback when vkeys
   can't provide lossless. Without them only the official endpoint is used (usually no lossless).
-- `[netease.tmetu]` / `[netease.chksz]` / `[netease.jfjt]`: NetEase third-party endpoints (no keys needed). Without them only the
+- `[netease.tmetu]` / `[netease.chksz]` / `[netease.jfjt]` / `[netease.yutangxiaowu]` / `[netease.cocodownloader]` / `[netease.bugpk]`:
+  NetEase third-party endpoints (no keys needed), tried in this order; an endpoint that is unreachable or blocked is skipped
+  for the rest of the run. Without them only the
   official endpoint is used, which gives 320k for free tracks and nothing for paid ones when not logged in.
 - `[defaults]`: default `source`, `output`, `max_quality`, `jobs`, `download_jobs`, `name`, `album_name`, `archive`, `m3u`.
   `source = "163"` makes NetEase the default; `source = ["qq", "163"]` makes `search` use both (other commands use the first).
@@ -268,7 +270,7 @@ Third-party endpoint URLs are **only** read from the config file and are never c
 | Aspect | Choice |
 |---|---|
 | Search | QQ official `musicu.fcg` `DoSearchForQQMusicMobile`; NetEase `cloudsearch/pc` |
-| Download links | QQ: third-party (vkeys → tang) first, official `GetVkey` as fallback; NetEase: third-party (tmetu → chksz → jfjt) first, official eapi as fallback |
+| Download links | QQ: third-party (vkeys → tang) first, official `GetVkey` as fallback; NetEase: third-party (tmetu → chksz → jfjt → yutangxiaowu → cocodownloader → bugpk) first, official eapi as fallback |
 | Concurrency | tokio; all results are resolved in parallel |
 | TLS | rustls (no OpenSSL, fully static musl builds) |
 | Tags | lofty |

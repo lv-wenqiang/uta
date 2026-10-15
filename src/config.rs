@@ -95,13 +95,26 @@ pub struct NeteaseConfig {
     pub chksz: EndpointConfig,
     /// 例：`https://dm.jfjt.cc/Song_V1`
     pub jfjt: EndpointConfig,
+    /// 例：`https://api.yutangxiaowu.cn/api/music/Song_V1`
+    pub yutangxiaowu: EndpointConfig,
+    /// 例：`https://cocodownloader.markqq.com/api/url`
+    pub cocodownloader: EndpointConfig,
+    /// 例：`https://api.bugpk.com/api/163_music`
+    pub bugpk: EndpointConfig,
 }
 
 impl NeteaseConfig {
     pub fn any_enabled(&self) -> bool {
-        [&self.tmetu, &self.chksz, &self.jfjt]
-            .iter()
-            .any(|e| e.enabled())
+        [
+            &self.tmetu,
+            &self.chksz,
+            &self.jfjt,
+            &self.yutangxiaowu,
+            &self.cocodownloader,
+            &self.bugpk,
+        ]
+        .iter()
+        .any(|e| e.enabled())
     }
 }
 
@@ -277,7 +290,14 @@ mod tests {
         let c = Config::parse(include_str!("../config.example.toml")).unwrap();
         assert!(c.vkeys.enabled() && c.tang.enabled());
         let n = &c.netease;
-        assert!(n.tmetu.enabled() && n.chksz.enabled() && n.jfjt.enabled());
+        // 示例里每个网易云第三方接口都要有地址
+        for p in crate::netease::third_party::PROVIDERS {
+            assert!(
+                !p.base(n).is_empty(),
+                "config.example.toml 缺少 [netease.{}]",
+                p.name
+            );
+        }
         assert!(c.legacy_xcvts.is_none());
     }
 

@@ -11,7 +11,8 @@ url = "https://api.vkeys.cn/music/tencent/song/link"
 # 无需鉴权；vkeys 拿不到无损时的备用源（最高全景声 / SQ 无损，没有臻品母带）
 url = "https://tang.api.s01s.cn/music_open_api.php"
 
-# 网易云第三方接口：均无需鉴权，付费歌也能给出无损及以上；按 tmetu → chksz → jfjt 依次尝试。
+# 网易云第三方接口：均无需鉴权，付费歌也能给出无损及以上；
+# 按 tmetu → chksz → jfjt → yutangxiaowu → cocodownloader → bugpk 依次尝试，拿到无损及以上即停。
 # 全部不配置时只有官方接口（免费歌 320k，付费歌拿不到）。
 [netease.tmetu]
 # 全部档位（含超清母带）；上游被风控时本次运行自动停用
@@ -24,6 +25,18 @@ url = "https://api.chksz.com/api/163_music"
 [netease.jfjt]
 # 最快；最高到高清臻音
 url = "https://dm.jfjt.cc/Song_V1"
+
+[netease.yutangxiaowu]
+# 快且稳；最高到无损
+url = "https://api.yutangxiaowu.cn/api/music/Song_V1"
+
+[netease.cocodownloader]
+# 稳；只给无损 FLAC
+url = "https://cocodownloader.markqq.com/api/url"
+
+[netease.bugpk]
+# 能给超清母带，但很慢、常超时，前面都拿不到时才会用到
+url = "https://api.bugpk.com/api/163_music"
 
 [defaults]
 # 命令行未指定时的默认值（命令行参数优先）。
