@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use anyhow::{Context, Result};
 use reqwest::{RequestBuilder, Response, StatusCode};
 use tracing::debug;
 
@@ -46,6 +47,30 @@ pub async fn send(rb: RequestBuilder) -> reqwest::Result<Response> {
         attempt += 1;
         current = next_rb;
     }
+}
+
+const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36";
+
+fn client_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .connect_timeout(Duration::from_secs(5))
+}
+
+/// 接口请求：连接 5s、总计 15s。
+pub fn api_client() -> Result<reqwest::Client> {
+    client_builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .context("初始化 HTTP 客户端失败")
+}
+
+/// 下载：单首可达 200MB，总时长无法设上限；改为连接 5s + 读取空闲 15s，仍不会无限挂起。
+pub fn download_client() -> Result<reqwest::Client> {
+    client_builder()
+        .read_timeout(Duration::from_secs(15))
+        .build()
+        .context("初始化下载客户端失败")
 }
 
 /// URL 的主机名（去掉端口与 userinfo），不是 URL 返回 None。
