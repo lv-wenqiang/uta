@@ -345,7 +345,16 @@ mod tests {
         let files = collect_files(&[dir.clone(), dir.join("x.flac")]).unwrap();
         let rel: Vec<_> = files
             .iter()
-            .map(|f| f.strip_prefix(&dir).unwrap().to_string_lossy().into_owned())
+            .map(|f| {
+                // 按组件拼接，Windows 的 `\` 也统一成 `/`
+                let parts: Vec<_> = f
+                    .strip_prefix(&dir)
+                    .unwrap()
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect();
+                parts.join("/")
+            })
             .collect();
         assert_eq!(rel, ["a/b/z.m4a", "a/y.MP3", "x.flac"]);
         assert!(collect_files(&[dir.join("missing")]).is_err());
