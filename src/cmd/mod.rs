@@ -8,6 +8,7 @@ mod config;
 mod get;
 mod search;
 mod tag;
+mod upgrade;
 mod user;
 
 pub use album::album;
@@ -18,7 +19,10 @@ pub use config::config;
 pub use get::get;
 pub use search::search;
 pub use tag::tag;
+pub use upgrade::upgrade;
 pub use user::user;
+
+use std::path::PathBuf;
 
 use anyhow::Result;
 use futures::{StreamExt, stream};
@@ -83,28 +87,26 @@ pub async fn resolve_all(
 #[error("已取消")]
 pub struct Cancelled;
 
-/// 下载并打印汇总；有失败时返回 false。Ctrl-C 时保留未完成的 `.part`（可续传）并返回 [`Cancelled`]。
-/// `folder_cover`：专辑下载时在目录里另存一张 `cover.jpg`。
-pub async fn download_and_report(
+/// 下载到给定路径；Ctrl-C 时保留未完成的 `.part`（可续传）并返回 [`Cancelled`]。
+pub async fn download_to(
     sources: &Sources,
+    covers: &CoverCache,
     items: &[Item],
+    paths: &[PathBuf],
     settings: &Settings,
-    folder_cover: bool,
-) -> Result<bool> {
+) -> Result<Vec<Outcome>> {
     let client = crate::net::download_client(&sources.proxy)?;
-    let covers = CoverCache::default();
-    let paths = plan_paths(items, &settings.output, &settings.naming);
     let download = download_all(
         &client,
         sources,
-        &covers,
+        covers,
         settings.archive.as_deref(),
         items,
-        &paths,
+        paths,
         settings.download_jobs,
     );
-    let outcomes = tokio::select! {
-        r = download => r?,
+    tokio::select! {
+        r = download => r,
         _ = tokio::signal::ctrl_c() => {
             // select 结束时下载 future 已被丢弃，文件句柄随之关闭；.part 保留用于续传
             let kept = paths
@@ -116,9 +118,22 @@ pub async fn download_and_report(
             } else {
                 eprintln!("\n已取消");
             }
-            return Err(Cancelled.into());
+            Err(Cancelled.into())
         }
-    };
+    }
+}
+
+/// 下载并打印汇总；有失败时返回 false。Ctrl-C 时保留未完成的 `.part`（可续传）并返回 [`Cancelled`]。
+/// `folder_cover`：专辑下载时在目录里另存一张 `cover.jpg`。
+pub async fn download_and_report(
+    sources: &Sources,
+    items: &[Item],
+    settings: &Settings,
+    folder_cover: bool,
+) -> Result<bool> {
+    let covers = CoverCache::default();
+    let paths = plan_paths(items, &settings.output, &settings.naming);
+    let outcomes = download_to(sources, &covers, items, &paths, settings).await?;
     if folder_cover {
         let written =
             download::write_folder_covers(&sources.client, &covers, items, &paths, &outcomes).await;

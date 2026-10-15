@@ -35,7 +35,7 @@ pub struct Cli {
     pub command: Command,
 }
 
-#[derive(Args, Clone)]
+#[derive(Args, Clone, Default)]
 pub struct CommonArgs {
     /// 音源：qq | netease（或 163）[默认: qq]；粘贴的链接会自动识别音源。
     /// search 可同时搜多个：-s qq,163
@@ -253,6 +253,39 @@ pub enum Command {
         #[arg(short = 'j', long, value_parser = clap::value_parser!(u16).range(1..=16))]
         jobs: Option<u16>,
     },
+    /// 把已有的有损文件（mp3 / m4a / ogg）升级为无损：匹配 → 下载到原位置（换扩展名）→ 原文件移到 .uta-replaced/
+    Upgrade {
+        /// 文件或目录（目录递归）
+        #[arg(required = true, value_name = "PATH")]
+        paths: Vec<PathBuf>,
+        /// 到哪些音源匹配（逗号分隔，按顺序尝试）[默认: [defaults] source，未配置为 qq]
+        #[arg(
+            short = 's',
+            long,
+            value_enum,
+            value_delimiter = ',',
+            value_name = "SOURCE"
+        )]
+        source: Vec<SourceKind>,
+        /// 最高音质档位（至少 sq）[默认: master，单首常达 150–200MB]
+        #[arg(short = 'q', long, value_enum)]
+        max_quality: Option<Level>,
+        /// 匹配与解析并发数 [默认: 8]
+        #[arg(short = 'j', long, value_parser = clap::value_parser!(u16).range(1..=64))]
+        jobs: Option<u16>,
+        /// 下载并发数 [默认: 4]
+        #[arg(short = 'J', long, value_parser = clap::value_parser!(u16).range(1..=16))]
+        download_jobs: Option<u16>,
+        /// 不从其他音源补链接
+        #[arg(long)]
+        no_fallback: bool,
+        /// 只列出每个文件能升级到什么，不下载
+        #[arg(long)]
+        dry_run: bool,
+        /// 运行结束时把汇总写成 JSON（- 为标准输出）[默认: 配置 [defaults] report]
+        #[arg(long, value_name = "FILE")]
+        report: Option<PathBuf>,
+    },
     /// 检查各音源的搜索、歌词与每个取链接口是否可用
     Doctor {
         /// 要检查的音源（逗号分隔，如 -s qq,163）[默认: 与其他命令相同，即 [defaults] source，未配置为 qq]
@@ -418,6 +451,17 @@ pub fn report_path_for(cmd: &Command, d: &Defaults) -> Option<PathBuf> {
         | Command::Chart { common, json, .. }
         | Command::User { common, json, .. } => (common, *json),
         Command::Get { common, .. } => (common, false),
+        Command::Upgrade {
+            report, dry_run, ..
+        } => {
+            return if *dry_run {
+                None
+            } else {
+                report
+                    .clone()
+                    .or_else(|| d.report.as_deref().map(expand_home))
+            };
+        }
         _ => return None,
     };
     if json { None } else { common.report_path(d) }
@@ -477,6 +521,10 @@ mod tests {
         let cli = Cli::parse_from(["uta", "search", "x", "--json", "--report", "-"]);
         assert_eq!(report_path_for(&cli.command, &d), None);
         let cli = Cli::parse_from(["uta", "search", "x", "--report", "-"]);
+        assert_eq!(report_path_for(&cli.command, &d), Some(PathBuf::from("-")));
+        let cli = Cli::parse_from(["uta", "upgrade", ".", "--dry-run", "--report", "-"]);
+        assert_eq!(report_path_for(&cli.command, &d), None);
+        let cli = Cli::parse_from(["uta", "upgrade", ".", "--report", "-"]);
         assert_eq!(report_path_for(&cli.command, &d), Some(PathBuf::from("-")));
         let cli = Cli::parse_from(["uta", "get", "m", "--report", "r.json"]);
         assert_eq!(

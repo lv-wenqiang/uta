@@ -20,6 +20,7 @@ mod retag;
 mod source;
 mod tags;
 mod ui;
+mod upgrade;
 
 use std::process::ExitCode;
 
@@ -226,6 +227,30 @@ async fn run(cli: Cli) -> Result<bool> {
             let kinds = source_list(source, &defaults);
             let jobs = jobs.unwrap_or(4) as usize;
             cmd::tag(&sources, paths, &kinds, *dry_run, jobs).await
+        }
+        Command::Upgrade {
+            paths,
+            source,
+            max_quality,
+            jobs,
+            download_jobs,
+            no_fallback,
+            dry_run,
+            report,
+        } => {
+            // 升级只要无损；不用命名模板，存档照常记录
+            let common = cli::CommonArgs {
+                source: source.clone(),
+                lossless: true,
+                no_fallback: *no_fallback,
+                max_quality: *max_quality,
+                jobs: *jobs,
+                download_jobs: *download_jobs,
+                report: report.clone(),
+                ..Default::default()
+            };
+            let settings = common.settings(&defaults)?;
+            cmd::upgrade(&sources, paths, *dry_run, &settings).await
         }
         Command::Doctor { source } => {
             let kinds = source_list(source, &defaults);

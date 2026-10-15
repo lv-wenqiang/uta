@@ -162,7 +162,6 @@ pub fn record_outcome(item: &Item, path: &Path, outcome: &Outcome) {
     r.push(e);
 }
 
-#[allow(dead_code)] // Task 4（upgrade）使用
 pub fn set_replaced(path: &Path, replaced: &Path) {
     if let Some(r) = current() {
         r.set_replaced(path, replaced);

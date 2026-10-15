@@ -44,7 +44,10 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         let e = e?;
         let ty = e.file_type()?;
         if ty.is_dir() {
-            walk(&e.path(), out)?;
+            // upgrade 移走的原文件不再处理
+            if e.file_name() != crate::upgrade::REPLACED_DIR {
+                walk(&e.path(), out)?;
+            }
         } else if ty.is_file() {
             out.push(e.path());
         }
@@ -127,7 +130,7 @@ pub struct Options<'a> {
     pub jobs: usize,
 }
 
-async fn find(
+pub async fn find(
     sources: &Sources,
     kinds: &[SourceKind],
     title: &str,
@@ -333,12 +336,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("uta-retag-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("a/b")).unwrap();
+        std::fs::create_dir_all(dir.join(".uta-replaced")).unwrap();
         for f in [
             "x.flac",
             "a/y.MP3",
             "a/b/z.m4a",
             "a/note.lrc",
             "a/b/w.flac.part",
+            ".uta-replaced/old.flac",
         ] {
             std::fs::write(dir.join(f), b"").unwrap();
         }
