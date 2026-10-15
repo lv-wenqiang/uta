@@ -4,6 +4,7 @@ mod config;
 mod doctor;
 mod download;
 mod lrc;
+mod m3u;
 mod merge;
 mod model;
 mod naming;
@@ -110,6 +111,8 @@ struct Settings {
     download_jobs: usize,
     naming: naming::Naming,
     archive: Option<std::sync::Arc<archive::Archive>>,
+    /// 集合下载后写 `.m3u8`
+    m3u: bool,
 }
 
 #[derive(Subcommand)]
@@ -169,7 +172,7 @@ enum Command {
         #[command(flatten)]
         common: CommonArgs,
     },
-    /// 按歌手下载专辑：歌手名 / 歌手链接 / --mid → 专辑列表多选 → 逐张下载
+    /// 按歌手下载专辑：歌手名 / 歌手链接 / --mid → 专辑列表多选 → 逐张下载；--top 改为下载热门歌曲
     Artist {
         /// 歌手名或歌手链接（如 https://y.qq.com/n/ryqq/singer/0025NhlN2yWrP4）
         #[arg(required_unless_present = "mid", conflicts_with = "mid")]
@@ -192,10 +195,20 @@ enum Command {
         /// 只取前 N 张专辑（在类型过滤之后）
         #[arg(short = 'n', long, value_parser = clap::value_parser!(u32).range(1..))]
         num: Option<u32>,
-        /// 只输出专辑列表 JSON，不交互、不下载
+        /// 不按专辑，改为下载热门歌曲前 N 首（不写 N 为 50；网易云最多 50）→ <输出目录>/<歌手 - 热门歌曲>/
+        #[arg(
+            long,
+            value_name = "N",
+            num_args = 0..=1,
+            default_missing_value = "50",
+            value_parser = clap::value_parser!(u32).range(1..=1000),
+            conflicts_with_all = ["kinds", "num"]
+        )]
+        top: Option<u32>,
+        /// 只输出专辑列表（--top 时为歌曲）JSON，不交互、不下载
         #[arg(long)]
         json: bool,
-        /// 不弹出选择，下载列表中的全部专辑
+        /// 不弹出选择，下载列表中的全部专辑（--top 时为全部歌曲）
         #[arg(short = 'y', long)]
         yes: bool,
         #[command(flatten)]
@@ -212,6 +225,26 @@ enum Command {
         #[arg(long)]
         json: bool,
         /// 不弹出选择，直接下载全部
+        #[arg(short = 'y', long)]
+        yes: bool,
+        #[command(flatten)]
+        common: CommonArgs,
+    },
+    /// 用户的公开歌单：QQ 号 / 用户主页链接（网易云为用户 id）→ 歌单列表多选 → 逐个下载到 <输出目录>/<歌单名>/
+    User {
+        /// 用户 id 或主页链接，如 https://music.163.com/#/user/home?id=32953014、
+        /// https://y.qq.com/n/ryqq/profile/create?uin=owEz7enz7eolov**（QQ 只能取到用户创建的歌单）
+        user: String,
+        /// 只列出用户自己创建的歌单（网易云默认还列出收藏的歌单）
+        #[arg(long)]
+        created: bool,
+        /// 只取前 N 个歌单
+        #[arg(short = 'n', long, value_parser = clap::value_parser!(u32).range(1..))]
+        num: Option<u32>,
+        /// 只输出歌单列表 JSON，不交互、不下载
+        #[arg(long)]
+        json: bool,
+        /// 不弹出选择，下载列表中的全部歌单
         #[arg(short = 'y', long)]
         yes: bool,
         #[command(flatten)]
@@ -406,6 +439,7 @@ impl CommonArgs {
             }
             .map(|p| archive::Archive::load(&p).map(std::sync::Arc::new))
             .transpose()?,
+            m3u: d.m3u.unwrap_or(true),
         })
     }
 
@@ -869,8 +903,8 @@ struct Pick {
     yes: bool,
 }
 
-/// 歌单 / 专辑共用：解析 → JSON 或表格 → 选择（默认全选）→ 下载到 `<输出目录>/<子目录>/`。
-/// `album`：是专辑（目录里另存封面）。
+/// 歌单 / 专辑共用：解析 → JSON 或表格 → 选择（默认全选）→ 下载到 `<输出目录>/<子目录>/`，
+/// 然后按原顺序写 `<子目录>.m3u8`。`album`：是专辑（目录里另存封面）。
 async fn download_collection(
     sources: &Sources,
     mut songs: Vec<Song>,
@@ -879,10 +913,38 @@ async fn download_collection(
     album: bool,
     settings: &Settings,
 ) -> Result<bool> {
-    let Pick { num, json, yes } = pick;
+    let Pick { num, json, .. } = pick;
     if let Some(n) = num {
         songs.truncate(n as usize);
     }
+    let settings = &Settings {
+        output: settings.output.join(download::sanitize_filename(subdir)),
+        ..settings.clone()
+    };
+    let ordered = (settings.m3u && !json).then(|| songs.clone());
+    let ok = download_collection_in(sources, songs, pick, album, settings).await?;
+    if let Some(ordered) = ordered {
+        match m3u::write(&settings.output, subdir, &ordered, &settings.naming) {
+            Ok(Some((path, n))) => eprintln!(
+                "✔ 播放列表 {}（{n} 首）",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            ),
+            Ok(None) => {}
+            Err(e) => eprintln!("✘ {e:#}"),
+        }
+    }
+    Ok(ok)
+}
+
+/// `settings.output` 已是集合自己的目录。
+async fn download_collection_in(
+    sources: &Sources,
+    mut songs: Vec<Song>,
+    pick: Pick,
+    album: bool,
+    settings: &Settings,
+) -> Result<bool> {
+    let Pick { json, yes, .. } = pick;
     if !json {
         songs = settings.skip_archived(songs);
         if songs.is_empty() {
@@ -917,11 +979,7 @@ async fn download_collection(
         }
         picked.into_iter().map(|i| items[i].clone()).collect()
     };
-    let settings = Settings {
-        output: settings.output.join(download::sanitize_filename(subdir)),
-        ..settings.clone()
-    };
-    download_and_report(sources, &selected, &settings, album).await
+    download_and_report(sources, &selected, settings, album).await
 }
 
 async fn cmd_playlist(
@@ -931,6 +989,16 @@ async fn cmd_playlist(
     settings: &Settings,
 ) -> Result<bool> {
     let kind = source::detect(input).unwrap_or(settings.source());
+    download_playlist(sources, kind, input, pick, settings).await
+}
+
+async fn download_playlist(
+    sources: &Sources,
+    kind: SourceKind,
+    input: &str,
+    pick: Pick,
+    settings: &Settings,
+) -> Result<bool> {
     let (id, name, songs) = sources.playlist(kind, input).await?;
     let total = songs.len();
     eprintln!("{}歌单《{name}》（{id}）共 {total} 首", kind.label());
@@ -1260,6 +1328,7 @@ struct ArtistArgs<'a> {
     kinds: &'a [AlbumKind],
     order: AlbumOrder,
     num: Option<u32>,
+    top: Option<u32>,
     json: bool,
     yes: bool,
 }
@@ -1295,6 +1364,14 @@ async fn cmd_artist(sources: &Sources, a: ArtistArgs<'_>, settings: &Settings) -
         },
         (None, None) => unreachable!("clap 保证至少有一个"),
     };
+    if let Some(n) = a.top {
+        let pick = Pick {
+            num: None,
+            json: a.json,
+            yes: a.yes,
+        };
+        return artist_top(sources, kind, &singer_mid, singer_name, n, pick, settings).await;
+    }
     let all = sources.artist_albums(kind, &singer_mid, a.order).await?;
     let total = all.len();
     let singer_name = singer_name.or_else(|| model::main_singer(&all));
@@ -1324,12 +1401,11 @@ async fn cmd_artist(sources: &Sources, a: ArtistArgs<'_>, settings: &Settings) -
         eprintln!("未选择任何专辑");
         return Ok(true);
     }
-    let n = picked.len();
-    let mut failed = Vec::new();
-    for (k, i) in picked.into_iter().enumerate() {
-        let hit = &albums[i];
-        eprintln!("\n[{}/{n}] 《{}》", k + 1, hit.name);
-        let r = async {
+    let picked: Vec<&ArtistAlbum> = picked.into_iter().map(|i| &albums[i]).collect();
+    let names: Vec<String> = picked.iter().map(|h| h.name.clone()).collect();
+    Ok(download_each(&names, ("张", "专辑"), |k| {
+        let hit = picked[k];
+        async move {
             let album = sources
                 .album(&source::AlbumKey::from_id(kind, &hit.id))
                 .await?;
@@ -1342,22 +1418,36 @@ async fn cmd_artist(sources: &Sources, a: ArtistArgs<'_>, settings: &Settings) -
             };
             download_collection(sources, album.songs, &subdir, pick, true, settings).await
         }
-        .await;
-        match r {
+    })
+    .await)
+}
+
+/// 逐个下载多个集合（歌手的专辑、用户的歌单），一个失败不影响后面的；最后汇总。
+/// `(量词, 名词)` 如 `("张", "专辑")`。全部成功返回 true。
+async fn download_each<F, Fut>(names: &[String], (cl, noun): (&str, &str), mut job: F) -> bool
+where
+    F: FnMut(usize) -> Fut,
+    Fut: std::future::Future<Output = Result<bool>>,
+{
+    let n = names.len();
+    let mut failed = Vec::new();
+    for (k, name) in names.iter().enumerate() {
+        eprintln!("\n[{}/{n}] 《{name}》", k + 1);
+        match job(k).await {
             Ok(true) => {}
-            Ok(false) => failed.push(hit.name.clone()),
+            Ok(false) => failed.push(name.clone()),
             Err(e) => {
-                eprintln!("✘ 《{}》：{e:#}", hit.name);
-                failed.push(hit.name.clone());
+                eprintln!("✘ 《{name}》：{e:#}");
+                failed.push(name.clone());
             }
         }
     }
     if failed.is_empty() {
-        eprintln!("\n全部 {n} 张专辑完成");
-        Ok(true)
+        eprintln!("\n全部 {n} {cl}{noun}完成");
+        true
     } else {
         eprintln!(
-            "\n{n} 张专辑中 {} 张有失败：{}",
+            "\n{n} {cl}{noun}中 {} {cl}有失败：{}",
             failed.len(),
             failed
                 .iter()
@@ -1365,8 +1455,140 @@ async fn cmd_artist(sources: &Sources, a: ArtistArgs<'_>, settings: &Settings) -
                 .collect::<Vec<_>>()
                 .join("、")
         );
-        Ok(false)
+        false
     }
+}
+
+/// 歌手热门歌曲 → `<歌手> - 热门歌曲/`。
+async fn artist_top(
+    sources: &Sources,
+    kind: SourceKind,
+    singer_id: &str,
+    singer_name: Option<String>,
+    n: u32,
+    pick: Pick,
+    settings: &Settings,
+) -> Result<bool> {
+    let max = netease::music::TOP_SONGS_MAX;
+    if kind == SourceKind::Netease && n as usize > max {
+        eprintln!("提示：网易云的歌手热门歌曲最多 {max} 首");
+    }
+    let songs = sources
+        .artist_top_songs(kind, singer_id, n as usize)
+        .await?;
+    if songs.is_empty() {
+        anyhow::bail!("歌手 {singer_id} 没有歌曲");
+    }
+    let who = singer_name
+        .or_else(|| model::main_artist(&songs))
+        .unwrap_or_else(|| singer_id.to_string());
+    eprintln!("{who} 热门歌曲 {} 首", songs.len());
+    let subdir = format!("{who} - 热门歌曲");
+    download_collection(sources, songs, &subdir, pick, false, settings).await
+}
+
+fn print_user_playlists(lists: &[model::UserPlaylist]) {
+    let mut table = Table::new();
+    table
+        .load_style(UTF8_FULL_CONDENSED)
+        .set_content_arrangement(ContentArrangement::Dynamic)
+        .set_header(["#", "歌单", "曲目数", "类型", "id"]);
+    for (i, p) in lists.iter().enumerate() {
+        table.add_row([
+            (i + 1).to_string(),
+            p.name.clone(),
+            p.count.to_string(),
+            if p.subscribed { "收藏" } else { "创建" }.to_string(),
+            p.id.clone(),
+        ]);
+    }
+    println!("{table}");
+}
+
+/// 多选歌单（默认不选）；取消返回空。
+fn choose_playlists(lists: &[model::UserPlaylist]) -> Result<Vec<usize>> {
+    let labels: Vec<String> = lists
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let sub = if p.subscribed { "，收藏" } else { "" };
+            format!("{:>3}. {}（{} 首{sub}）", i + 1, p.name, p.count)
+        })
+        .collect();
+    match MultiSelect::new("选择要下载的歌单：", labels)
+        .with_page_size(15)
+        .with_help_message("↑↓ 移动，空格 选择，→ 全选，← 全不选，输入可过滤，回车 确认，Esc 取消")
+        .raw_prompt()
+    {
+        Ok(opts) => Ok(opts.into_iter().map(|o| o.index).collect()),
+        Err(InquireError::OperationCanceled | InquireError::OperationInterrupted) => Ok(vec![]),
+        Err(e) => Err(e).context("交互选择失败"),
+    }
+}
+
+async fn cmd_user(
+    sources: &Sources,
+    input: &str,
+    created: bool,
+    pick: Pick,
+    settings: &Settings,
+) -> Result<bool> {
+    let kind = source::detect(input).unwrap_or(settings.source());
+    let (uid, nick, mut lists) = sources.user_playlists(kind, input).await?;
+    let total = lists.len();
+    // 空歌单下载时会报错，直接不列
+    lists.retain(|p| p.count > 0 && !(created && p.subscribed));
+    if let Some(n) = pick.num {
+        lists.truncate(n as usize);
+    }
+    if pick.json {
+        println!("{}", serde_json::to_string_pretty(&lists)?);
+        return Ok(true);
+    }
+    let who = match nick {
+        Some(n) => format!("{n}（{uid}）"),
+        None => uid,
+    };
+    if lists.is_empty() {
+        anyhow::bail!(
+            "{}用户 {who} 没有可下载的公开歌单（共 {total} 个，空歌单{}不列出）",
+            kind.label(),
+            if created { "与收藏的歌单" } else { "" }
+        );
+    }
+    eprintln!(
+        "{}用户 {who} 共 {total} 个公开歌单，列出 {} 个",
+        kind.label(),
+        lists.len()
+    );
+    print_user_playlists(&lists);
+    let picked: Vec<usize> = if pick.yes {
+        (0..lists.len()).collect()
+    } else if !interactive() {
+        eprintln!(
+            "非交互环境，无法选择歌单。可加 -y 下载全部（可配合 -n / --created 缩小范围），或用 `uta playlist{} <id>` 下载单个。",
+            source_flag(kind)
+        );
+        return Ok(true);
+    } else {
+        choose_playlists(&lists)?
+    };
+    if picked.is_empty() {
+        eprintln!("未选择任何歌单");
+        return Ok(true);
+    }
+    let picked: Vec<&model::UserPlaylist> = picked.into_iter().map(|i| &lists[i]).collect();
+    let names: Vec<String> = picked.iter().map(|p| p.name.clone()).collect();
+    let each = Pick {
+        num: None,
+        json: false,
+        yes: true,
+    };
+    Ok(download_each(&names, ("个", "歌单"), |k| {
+        let id = picked[k].id.clone();
+        async move { download_playlist(sources, kind, &id, each, settings).await }
+    })
+    .await)
 }
 
 /// 按「歌名 - 歌手」搜索当前音源的前 5 条，取第一个歌名、歌手都对得上的。
@@ -1701,6 +1923,7 @@ async fn run(cli: Cli) -> Result<bool> {
             kinds,
             order,
             num,
+            top,
             json,
             yes,
             common,
@@ -1712,6 +1935,7 @@ async fn run(cli: Cli) -> Result<bool> {
                 kinds,
                 order: *order,
                 num: *num,
+                top: *top,
                 json: *json,
                 yes: *yes,
             };
@@ -1731,6 +1955,22 @@ async fn run(cli: Cli) -> Result<bool> {
                 yes: *yes,
             };
             cmd_chart(&sources, chart.as_deref(), pick, &settings).await
+        }
+        Command::User {
+            user,
+            created,
+            num,
+            json,
+            yes,
+            common,
+        } => {
+            let settings = common.settings(&defaults)?.single("user")?;
+            let pick = Pick {
+                num: *num,
+                json: *json,
+                yes: *yes,
+            };
+            cmd_user(&sources, user, *created, pick, &settings).await
         }
         Command::Tag {
             paths,
@@ -2028,8 +2268,11 @@ mod tests {
             name: Some("{artist} - {title}".into()),
             album_name: None,
             archive: None,
+            m3u: Some(false),
         };
         let s = get_args(&[]).settings(&d).unwrap();
+        assert!(!s.m3u);
+        assert!(get_args(&[]).settings(&Defaults::default()).unwrap().m3u);
         assert_eq!(s.naming.single, "{artist} - {title}");
         assert_eq!(s.naming.album, naming::DEFAULT_ALBUM);
         let n = get_args(&["--name", "{title}"])

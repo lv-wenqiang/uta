@@ -6,7 +6,8 @@ use tracing::debug;
 
 use super::{Session, date_from_ms, names, song_from_json};
 use crate::model::{
-    Album, AlbumHit, AlbumKind, AlbumOrder, ArtistAlbum, Chart, SingerHit, Song, tracks_for,
+    Album, AlbumHit, AlbumKind, AlbumOrder, ArtistAlbum, Chart, SingerHit, Song, UserPlaylist,
+    tracks_for,
 };
 
 const SEARCH: &str = "https://music.163.com/api/cloudsearch/pc";
@@ -20,6 +21,10 @@ const SEARCH_PAGE: usize = 100;
 const DETAIL_BATCH: usize = 200;
 /// 歌手专辑分页大小（实测 limit=1000 一次返回 142 张）。
 const ARTIST_ALBUM_PAGE: usize = 1000;
+/// 歌手热门歌曲：接口固定返回 50 首（实测 2026-10-15，没有分页参数）。
+pub const TOP_SONGS_MAX: usize = 50;
+/// 用户歌单分页大小。
+const USER_PLAYLIST_PAGE: usize = 100;
 
 /// cloudsearch：`type` 1 歌曲、10 专辑、100 歌手。返回 `result` 节点。
 async fn cloudsearch(
@@ -426,6 +431,92 @@ pub async fn artist_albums(
     Ok(all)
 }
 
+/// 歌手热门歌曲（`/api/artist/top/song`，与网页「热门 50 单曲」一致），最多 [`TOP_SONGS_MAX`] 首。
+pub async fn artist_top_songs(session: &Session, id: &str) -> Result<Vec<Song>> {
+    let v = session
+        .get_json(&format!(
+            "https://music.163.com/api/artist/top/song?id={id}"
+        ))
+        .await
+        // 实测不存在的歌手：code=404
+        .with_context(|| format!("网易云歌手 {id} 不存在"))?;
+    Ok(v.get("songs")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(song_from_json).collect())
+        .unwrap_or_default())
+}
+
+/// 解析 `/api/user/playlist` 的一页：(用户昵称, 歌单)。
+/// 创建者不是该用户的是收藏的歌单；昵称取自用户自己创建的歌单。
+pub fn parse_user_playlists(uid: &str, v: &Value) -> (Option<String>, Vec<UserPlaylist>) {
+    let mut nick = None;
+    let lists = v
+        .get("playlist")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|p| {
+                    let id = p.get("id").and_then(Value::as_u64)?;
+                    let creator = p.get("creator");
+                    let own = creator
+                        .and_then(|c| c.get("userId"))
+                        .and_then(Value::as_u64)
+                        .is_some_and(|c| c.to_string() == uid);
+                    if own && nick.is_none() {
+                        nick = creator
+                            .and_then(|c| c.get("nickname"))
+                            .and_then(Value::as_str)
+                            .map(|n| n.trim().to_string())
+                            .filter(|n| !n.is_empty());
+                    }
+                    Some(UserPlaylist {
+                        id: id.to_string(),
+                        name: p
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                        count: p.get("trackCount").and_then(Value::as_u64).unwrap_or(0),
+                        subscribed: !own,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    (nick, lists)
+}
+
+/// 用户的公开歌单（创建的 + 收藏的，按 `more` 翻页），返回 (用户昵称, 歌单)。
+/// 「喜欢的音乐」默认公开，排在第一个。实测不存在的用户返回空列表。
+pub async fn user_playlists(
+    session: &Session,
+    uid: &str,
+) -> Result<(Option<String>, Vec<UserPlaylist>)> {
+    let mut nick = None;
+    let mut all: Vec<UserPlaylist> = Vec::new();
+    let mut offset = 0;
+    for _ in 0..50 {
+        let v = session
+            .get_json(&format!(
+                "https://music.163.com/api/user/playlist?uid={uid}&limit={USER_PLAYLIST_PAGE}&offset={offset}"
+            ))
+            .await
+            .with_context(|| format!("获取网易云用户 {uid} 的歌单失败"))?;
+        let (n, page) = parse_user_playlists(uid, &v);
+        nick = nick.or(n);
+        let got = page.len();
+        all.extend(page);
+        if got == 0 || !v.get("more").and_then(Value::as_bool).unwrap_or(false) {
+            break;
+        }
+        offset += got;
+    }
+    let mut seen = std::collections::HashSet::new();
+    all.retain(|p| seen.insert(p.id.clone()));
+    Ok((nick, all))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -461,6 +552,26 @@ mod tests {
             "[00:00.00] 作词 : 葛大为\n[00:01.00] 作曲 : 谢馨哲"
         );
         assert_eq!(parse_lyric(&json!({"lrc": {"lyric": ""}})), None);
+    }
+
+    #[test]
+    fn user_playlist_page() {
+        let v = json!({"code": 200, "more": false, "playlist": [
+            {"id": 24381616, "name": "binaryify喜欢的音乐", "trackCount": 1267,
+             "creator": {"userId": 32953014, "nickname": "binaryify"}},
+            {"id": 3778678, "name": " 热歌榜 ", "trackCount": 200,
+             "creator": {"userId": 1, "nickname": "网易云音乐"}},
+            {"name": "无 id"}
+        ]});
+        let (nick, lists) = parse_user_playlists("32953014", &v);
+        assert_eq!(nick.as_deref(), Some("binaryify"));
+        assert_eq!(lists.len(), 2);
+        assert_eq!(lists[0].id, "24381616");
+        assert!(!lists[0].subscribed);
+        assert_eq!(lists[1].name, "热歌榜");
+        assert!(lists[1].subscribed);
+        assert_eq!(lists[1].count, 200);
+        assert_eq!(parse_user_playlists("1", &json!({})).1.len(), 0);
     }
 
     #[test]

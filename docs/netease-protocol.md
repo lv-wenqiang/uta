@@ -122,6 +122,18 @@ download：流式 GET，不需要 Referer；CDN 支持 Range / ETag，可断点�
   - 只有按发行时间从新到旧这一种顺序。
   - `type` 有：专辑 / Single / EP；`subType` 有：录音室版 / 现场版 / 伴奏版。
   - 不存在的歌手返回 `code=404`。
+- **歌手热门歌曲**（`artist --top`，实测 2026-10-15）：`GET https://music.163.com/api/artist/top/song?id={id}`，
+  取 `songs[]`，结构与歌曲详情相同（含 `al.picUrl`、`h` / `sq` / `hr` 大小）。
+  - **固定 50 首**，没有分页参数；与网页「热门 50 单曲」一致（田馥甄第 1 首为《无人知晓》）。
+  - 不存在的歌手返回 `code=404`。
+  - `GET /api/v1/artist/songs?id=&order=hot&limit=&offset=` 能翻页（田馥甄 total 282），但是旧格式字段
+    （`artists` / `album`），而且顺序与热门 50 不同（第 1 首为《小幸运》），不用。
+- **用户歌单**（`uta user`，实测 2026-10-15）：`GET https://music.163.com/api/user/playlist?uid=&limit=100&offset=`，
+  取 `playlist[]`（`id`、`name`、`trackCount`、`creator.userId` / `nickname`、`specialType`），用 `more` 翻页。
+  - 包括用户创建的和收藏的歌单；`creator.userId` 不是该用户的就是收藏的。
+  - 「喜欢的音乐」（`specialType=5`）默认公开，排第一；免登录用上面的歌单接口能取全部曲目（实测 1267 首）。
+  - 不存在的用户返回 `{"more":false,"playlist":[],"code":200}`。
+  - 链接：`/#/user/home?id=`、`/m/user?id=`。
 - **排行榜**（实测 2026-10-14）：`GET https://music.163.com/api/toplist`，取 `list[]`（64 个）：
   `id`、`name`、`updateFrequency`（「每日更新」「刚刚更新」）、`trackCount`、`description`。
   - 有 `ToplistType`（`S` 飙升 / `N` 新歌 / `O` 原创 / `H` 热歌）的是官方榜，其余为 `null`，Rust 版归为特色榜。

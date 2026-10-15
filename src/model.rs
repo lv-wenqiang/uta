@@ -272,6 +272,18 @@ pub fn find_chart<'a>(charts: &'a [Chart], query: &str) -> Result<&'a Chart, Vec
     }
 }
 
+/// 用户主页上的一个公开歌单。
+#[derive(Debug, Clone, Serialize)]
+pub struct UserPlaylist {
+    /// 歌单 id（QQ 为 disstid，网易为歌单 id）
+    pub id: String,
+    pub name: String,
+    /// 曲目数
+    pub count: u64,
+    /// 收藏的别人的歌单（只有网易云有）
+    pub subscribed: bool,
+}
+
 /// 专辑类型。QQ `albumType` 实测：录音室专辑、EP、Single、演唱会、人声音频；
 /// 网易 `type`/`subType` 实测：专辑/Single + 录音室版/现场版/伴奏版。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, clap::ValueEnum)]
@@ -330,6 +342,18 @@ pub fn main_singer(albums: &[ArtistAlbum]) -> Option<String> {
         *counts.entry(&a.singer).or_default() += 1;
     }
     // 次数相同按名字排序，保证结果稳定
+    counts
+        .into_iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0)))
+        .map(|(s, _)| s.to_string())
+}
+
+/// 用 --mid / 链接指定歌手、下载热门歌曲时没有歌手名：取歌曲第一歌手中出现最多的。
+pub fn main_artist(songs: &[Song]) -> Option<String> {
+    let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for s in songs.iter().filter_map(|s| s.singers.first()) {
+        *counts.entry(s).or_default() += 1;
+    }
     counts
         .into_iter()
         .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0)))
@@ -402,6 +426,22 @@ mod tests {
         );
         assert_eq!(main_singer(&[a("")]), None);
         assert_eq!(main_singer(&[]), None);
+    }
+
+    #[test]
+    fn main_artist_most_common() {
+        let s = |singers: &[&str]| Song {
+            singers: singers.iter().map(|x| x.to_string()).collect(),
+            ..Song::default()
+        };
+        let songs = [
+            s(&["周杰伦"]),
+            s(&["费玉清", "周杰伦"]),
+            s(&["周杰伦", "杨瑞代"]),
+            s(&[]),
+        ];
+        assert_eq!(main_artist(&songs).as_deref(), Some("周杰伦"));
+        assert_eq!(main_artist(&[]), None);
     }
 
     #[test]

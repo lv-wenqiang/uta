@@ -1,13 +1,14 @@
 //! 歌手：搜索（search_type=1，结果在 `body.singer`）与专辑列表
-//! （`music.musichallAlbum.AlbumListServer` / `GetAlbumList`）。Python 版没有此功能，以下均以实测为准。
+//! （`music.musichallAlbum.AlbumListServer` / `GetAlbumList`）、热门歌曲
+//! （`musichall.song_list_server` / `GetSingerSongList`）。Python 版没有此功能，以下均以实测为准。
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use tracing::debug;
 
-use super::search::{SearchType, clean_text, search_page};
+use super::search::{SearchType, clean_text, search_page, song_from_item};
 use super::{Session, is_qq_host};
-use crate::model::{AlbumKind, AlbumOrder, ArtistAlbum, SingerHit};
+use crate::model::{AlbumKind, AlbumOrder, ArtistAlbum, SingerHit, Song};
 
 const ALBUMS_MODULE: &str = "music.musichallAlbum.AlbumListServer";
 const ALBUMS_METHOD: &str = "GetAlbumList";
@@ -15,6 +16,10 @@ const ALBUMS_METHOD: &str = "GetAlbumList";
 const ALBUMS_PAGE: u64 = 80;
 /// 翻页上限，防止接口异常时死循环（邓丽君 397 张 = 5 页）。
 const MAX_PAGES: u64 = 50;
+const SONGS_MODULE: &str = "musichall.song_list_server";
+const SONGS_METHOD: &str = "GetSingerSongList";
+/// 实测 num=100 一次返回 100 首。
+const SONGS_PAGE: usize = 100;
 
 impl SingerHit {
     pub fn from_item(item: &Value) -> Option<SingerHit> {
@@ -184,9 +189,80 @@ pub async fn albums(
     Ok(all)
 }
 
+/// 一页热门歌曲：(歌曲, totalNum)。歌曲在 `data.songList[].songInfo`，与专辑曲目结构相同。
+fn parse_song_page(node: &Value) -> (Vec<Song>, usize) {
+    let songs = node
+        .pointer("/data/songList")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.get("songInfo"))
+                .filter_map(song_from_item)
+                .collect()
+        })
+        .unwrap_or_default();
+    let total = node
+        .pointer("/data/totalNum")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    (songs, total)
+}
+
+/// 歌手热门歌曲前 `limit` 首（`order=1` 按热度，实测周杰伦第 1 首为晴天；自动翻页）。
+pub async fn top_songs(session: &Session, singer_mid: &str, limit: usize) -> Result<Vec<Song>> {
+    let mut all: Vec<Song> = Vec::new();
+    while all.len() < limit {
+        let begin = all.len();
+        let qimei36 = session.qimei36().await;
+        let node = session
+            .call(
+                &qimei36,
+                "11",
+                SONGS_MODULE,
+                SONGS_METHOD,
+                json!({
+                    "singerMid": singer_mid,
+                    "begin": begin,
+                    "num": SONGS_PAGE.min(limit - begin),
+                    "order": 1,
+                }),
+            )
+            .await
+            .context("获取歌手热门歌曲失败（歌手可能不存在）")?;
+        let (page, total) = parse_song_page(&node);
+        debug!(begin, got = page.len(), total, "歌手热门歌曲页");
+        let empty = page.is_empty();
+        all.extend(page);
+        if empty || all.len() >= total {
+            break;
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    all.retain(|s| seen.insert(s.id.clone()));
+    all.truncate(limit);
+    Ok(all)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn song_page() {
+        let node = json!({"code": 0, "data": {"totalNum": 1011, "songList": [
+            {"songInfo": {"mid": "0039MnYb0qxYhV", "name": "晴天", "interval": 269,
+                          "singer": [{"name": "周杰伦"}], "album": {"mid": "000MkMni19ClKG", "name": "叶惠美"}}},
+            {"songInfo": {"mid": ""}},
+            {}
+        ]}});
+        let (songs, total) = parse_song_page(&node);
+        assert_eq!(total, 1011);
+        assert_eq!(songs.len(), 1);
+        assert_eq!(songs[0].title, "晴天");
+        assert_eq!(songs[0].album, "叶惠美");
+        assert_eq!(songs[0].interval, 269);
+        assert!(parse_song_page(&json!({})).0.is_empty());
+    }
 
     #[test]
     fn links() {

@@ -327,6 +327,38 @@ Rust 版 `uta album` 下载到 `<输出目录>/<歌手> - <专辑名>/`，文件
 - 歌手链接：`/n/ryqq/singer/{mid}`、`/n/yqq/singer/{mid}.html`、`?singermid=`。
 - 选中专辑后按 3.5 取曲目与详情，下载流程与 `album` 子命令相同。
 
+### 热门歌曲（`artist --top`，实测 2026-10-15）
+
+`musichall.song_list_server` / `GetSingerSongList`（ct=11）
+
+```json
+"param": {"singerMid": "0025NhlN2yWrP4", "begin": 0, "num": 100, "order": 1}
+```
+
+- 响应 `data.totalNum`（周杰伦 1011）、`data.songList[].songInfo`，结构与专辑曲目的 `songInfo` 相同。
+- `order=1` 按热度：周杰伦前 10 首为晴天、搁浅、夜曲、红尘客栈、青花瓷、七里香、稻香、兰亭序、一路向北、枫。
+- `num=100` 一次返回 100 首，按 `begin` 翻页。
+- 下载目录 `<输出目录>/<歌手> - 热门歌曲/`；歌曲不带曲序，用单曲文件名模板。
+
+## 3.6b 用户公开歌单（`uta user`，实测 2026-10-15）
+
+`GET https://c.y.qq.com/rsc/fcgi-bin/fcg_user_created_diss?hostuin=<uin>&sin=<偏移>&size=100&format=json`
+
+- **必须带 `Referer: https://y.qq.com/`**，否则 `code=5000 "Referer error!"`。
+- `hostuin` 可以是 QQ 号，也可以是主页链接里的加密 uin（`owEz7enz7eolov**`、`oKnzoe6*`，以 `*` 结尾；
+  歌单接口 `cdlist[].encrypt_uin` 给的也是这个）。非法值返回 `code=2000 "hostuin para invalid!"`。
+- 响应 `data.hostname`（昵称）、`data.totoal`（总数，接口拼写如此）、`data.disslist[]`：
+  `tid`（歌单 id，即 disstid）、`diss_name`、`song_cnt`、`dirid`。`tid=0` 的「QZone背景音乐」（dirid 205）取不到曲目，去掉。
+- `size=100` 一次返回 100 个，按 `sin` 翻页（编辑账号 6137 个歌单实测取全）。
+- **只有用户创建的歌单**。「我喜欢」不在列表里；以下接口都要登录，不接：
+  - `music.UnifiedHomepage.UnifiedHomepageSrv` / `GetHomepageTabDetail`、`GetHomepageHeader`：`code=1000`。
+  - `fcg_get_profile_homepage.fcg`：`code=1000`。
+  - `fcg_get_profile_order_asset.fcg`（收藏的歌单）：`code=4000 "privacy"`。
+  - `music.musicasset.PlaylistBaseRead` / `GetPlaylistByUin`：`code=80030`。
+- 主页链接：`/n/ryqq/profile/create?uin=`、`/n/ryqq/profile?uin=`（`*` 可能被编码为 `%2A`）、
+  移动端分享页 `?userid=`、旧版 `#...&hostuin=`。
+- 选中的歌单按 3.4 取曲目，下载流程与 `playlist` 子命令相同。
+
 ## 3.7 排行榜（Python 版没有，以下全部为实测 2026-10-14）
 
 模块 `musicToplist.ToplistInfoServer`，走 musicu（ct=11 与 ct=24 都可，返回的榜单略有差异，Rust 版用 11）。

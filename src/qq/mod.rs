@@ -11,6 +11,7 @@ pub mod resolve;
 pub mod search;
 pub mod song;
 pub mod toplist;
+pub mod user;
 
 use anyhow::Result;
 use serde_json::Value;

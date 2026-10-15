@@ -45,9 +45,11 @@ uta album <album link> | --mid <id>  # specify the album directly; -y skips sele
 uta artist "周杰伦"                  # artist → album list (release date / type / track count) → multi-select → one folder per album
 uta artist "周杰伦" -t studio,ep     # only studio albums and EPs (studio|ep|single|live|other); --order hot sorts by popularity
 uta artist <artist link> | --mid <id> # specify the artist directly; --json prints the album list; -y downloads every listed album
+uta artist "周杰伦" --top 30          # the artist's 30 most popular songs instead (default 50; NetEase max 50) → <artist> - 热门歌曲/
 uta playlist <playlist link or id>   # download a whole playlist to <output>/<playlist name>/ (all selected by default; -y skips selection)
 uta chart                            # list charts → pick one → download to <output>/<source> - <chart name>/
 uta chart 热歌榜 -n 50 -y             # pick a chart by (partial) name or id; -s 163 for NetEase charts
+uta user <profile link or user id>   # a user's public playlists → multi-select → one folder per playlist
 uta tag ~/Music                      # fill in tags / cover / lyrics / .lrc for existing files (--dry-run shows matches only)
 ```
 
@@ -76,7 +78,7 @@ uta search "田馥甄" -s qq,163         # merged search: -n results from each s
 uta doctor [-s qq,163]               # check search, lyrics and every download endpoint (run this first if downloads fail)
 ```
 
-`-s` works for `search`, `get`, `album`, `artist`, `playlist` and `chart`; only `search` accepts multiple sources
+`-s` works for `search`, `get`, `album`, `artist`, `playlist`, `chart` and `user`; only `search` accepts multiple sources
 (`tag` and `doctor` also take several, tried in order).
 
 **Cross-source fallback**: when a track can't be resolved on its own source (e.g. a greyed-out song in a QQ album),
@@ -86,6 +88,9 @@ and carry `"fallback"` in JSON. Disable with `--no-fallback`.
 
 Output: `<output>/<title> - <artist>.flac` plus a matching `.lrc`, with title / artist / album / lyrics / cover tags embedded.
 Album / artist downloads also save `cover.jpg` in the album directory (unless a `cover.*` / `folder.*` image exists).
+Playlist / chart / album / user / `artist --top` downloads also write `<name>.m3u8` in their directory, listing the tracks in
+the original order (every track whose file is in the directory, including ones skipped this time because of the archive);
+disable with `[defaults] m3u = false`.
 
 Downloads are resumable: after an interruption (Ctrl-C, network loss, failure) the partial file is kept as `.part`,
 and running the same command again continues from where it stopped. Exit code is 130 on Ctrl-C and 1 if any track failed.
@@ -106,7 +111,7 @@ Available on every command.
 
 ### Common download options
 
-Shared by `search`, `get`, `playlist`, `album`, `artist` and `chart`. When not given on the command line, the value comes from
+Shared by `search`, `get`, `playlist`, `album`, `artist`, `chart` and `user`. When not given on the command line, the value comes from
 `[defaults]` in the config file, then from the built-in default.
 
 | Option | Default | Description |
@@ -181,8 +186,9 @@ Takes an artist name or link, or use `--mid`.
 | `-t, --type <TYPE>` | all | Only these types (comma-separated): `studio`, `ep`, `single`, `live`, `other` (instrumentals etc.) |
 | `--order <ORDER>` | `new` | Sort: `new` by release date, newest first; `hot` by popularity |
 | `-n, --num <N>` | | Only the first N albums (after type filtering) |
-| `--json` | | Print the album list as JSON only; no prompt, no download |
-| `-y, --yes` | | Skip the prompt and download every listed album |
+| `--top [N]` | `50` | Download the artist's N most popular songs instead of albums, to `<output>/<artist> - 热门歌曲/` (NetEase gives at most 50; can't be combined with `-t` / `-n`) |
+| `--json` | | Print the album list (with `--top`: the songs) as JSON only; no prompt, no download |
+| `-y, --yes` | | Skip the prompt and download every listed album (with `--top`: every song) |
 
 ### `uta chart [name|id]`
 
@@ -190,6 +196,23 @@ Charts. Without an argument, lists every chart of the current source (group / up
 you pick one; with a (partial) chart name or id, uses that chart (several matches are listed). Downloads to
 `<output>/<source> - <chart name>/` — the directory has no date, so re-running with an archive keeps it in sync.
 Options as for `playlist` (`-n`, `--json`, `-y`); without a chart, `--json` prints the chart list.
+
+### `uta user <user>`
+
+List a user's public playlists → multi-select (nothing selected by default) → download each to `<output>/<playlist name>/`.
+Takes a profile link or user id: NetEase `https://music.163.com/#/user/home?id=32953014` or the numeric id (with `-s 163`);
+QQ `https://y.qq.com/n/ryqq/profile/create?uin=owEz7enz7eolov**`, the encrypted uin from that link, or a QQ number.
+Empty playlists are not listed.
+
+NetEase lists the playlists the user created — including 「喜欢的音乐」, which is public by default — and the ones they
+saved. QQ only exposes the playlists a user created: 「我喜欢」 and saved playlists need login.
+
+| Option | Description |
+|---|---|
+| `--created` | Only playlists the user created (NetEase; QQ only has these anyway) |
+| `-n, --num <N>` | Only the first N playlists |
+| `--json` | Print the playlist list as JSON only; no prompt, no download |
+| `-y, --yes` | Skip the prompt and download every listed playlist |
 
 ### `uta tag <file or directory>...`
 
@@ -236,7 +259,7 @@ Third-party endpoint URLs are **only** read from the config file and are never c
   can't provide lossless. Without them only the official endpoint is used (usually no lossless).
 - `[netease.tmetu]` / `[netease.chksz]` / `[netease.jfjt]`: NetEase third-party endpoints (no keys needed). Without them only the
   official endpoint is used, which gives 320k for free tracks and nothing for paid ones when not logged in.
-- `[defaults]`: default `source`, `output`, `max_quality`, `jobs`, `download_jobs`, `name`, `album_name`, `archive`.
+- `[defaults]`: default `source`, `output`, `max_quality`, `jobs`, `download_jobs`, `name`, `album_name`, `archive`, `m3u`.
   `source = "163"` makes NetEase the default; `source = ["qq", "163"]` makes `search` use both (other commands use the first).
   Priority: command line > config file > built-in defaults.
 

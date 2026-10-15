@@ -8,7 +8,7 @@ use tracing::debug;
 use crate::config::Config;
 use crate::model::{
     Album, AlbumHit, AlbumOrder, ArtistAlbum, Chart, ResolveOptions, Resolved, SingerHit, Song,
-    SourceKind,
+    SourceKind, UserPlaylist,
 };
 use crate::{netease, qq};
 
@@ -268,6 +268,42 @@ impl Sources {
             SourceKind::Netease => netease::music::artist_albums(&self.netease, id, order)
                 .await
                 .context("获取网易云歌手专辑失败"),
+        }
+    }
+    /// 歌手热门歌曲前 `limit` 首（网易云接口最多 50 首）。
+    pub async fn artist_top_songs(
+        &self,
+        kind: SourceKind,
+        id: &str,
+        limit: usize,
+    ) -> Result<Vec<Song>> {
+        match kind {
+            SourceKind::Qq => qq::artist::top_songs(&self.qq, id, limit).await,
+            SourceKind::Netease => {
+                let mut songs = netease::music::artist_top_songs(&self.netease, id).await?;
+                songs.truncate(limit);
+                Ok(songs)
+            }
+        }
+    }
+
+    /// 用户的公开歌单：输入为用户 id 或主页链接，返回 (用户 id, 昵称, 歌单)。
+    pub async fn user_playlists(
+        &self,
+        kind: SourceKind,
+        input: &str,
+    ) -> Result<(String, Option<String>, Vec<UserPlaylist>)> {
+        match kind {
+            SourceKind::Qq => {
+                let uin = qq::user::resolve_uin(&self.qq, input).await?;
+                let (nick, lists) = qq::user::playlists(&self.qq, &uin).await?;
+                Ok((uin, nick, lists))
+            }
+            SourceKind::Netease => {
+                let uid = netease::resolve_id(&self.netease, input, "user").await?;
+                let (nick, lists) = netease::music::user_playlists(&self.netease, &uid).await?;
+                Ok((uid, nick, lists))
+            }
         }
     }
 }
