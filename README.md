@@ -88,9 +88,9 @@ and carry `"fallback"` in JSON. Disable with `--no-fallback`.
 
 Output: `<output>/<title> - <artist>.flac` plus a matching `.lrc`, with title / artist / album / lyrics / cover tags embedded.
 Album / artist downloads also save `cover.jpg` in the album directory (unless a `cover.*` / `folder.*` image exists).
-Playlist / chart / album / user / `artist --top` downloads also write `<name>.m3u8` in their directory, listing the tracks in
+Playlist / chart / album / user / `artist --top` downloads can also write `<name>.m3u8` in their directory, listing the tracks in
 the original order (every track whose file is in the directory, including ones skipped this time because of the archive);
-disable with `[defaults] m3u = false`.
+off by default, enable with `[defaults] m3u = true`.
 
 Downloads are resumable: after an interruption (Ctrl-C, network loss, failure) the partial file is kept as `.part`,
 and running the same command again continues from where it stopped. Exit code is 130 on Ctrl-C and 1 if any track failed.

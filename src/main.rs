@@ -439,7 +439,7 @@ impl CommonArgs {
             }
             .map(|p| archive::Archive::load(&p).map(std::sync::Arc::new))
             .transpose()?,
-            m3u: d.m3u.unwrap_or(true),
+            m3u: d.m3u.unwrap_or(false),
         })
     }
 
@@ -2268,11 +2268,11 @@ mod tests {
             name: Some("{artist} - {title}".into()),
             album_name: None,
             archive: None,
-            m3u: Some(false),
+            m3u: Some(true),
         };
         let s = get_args(&[]).settings(&d).unwrap();
-        assert!(!s.m3u);
-        assert!(get_args(&[]).settings(&Defaults::default()).unwrap().m3u);
+        assert!(s.m3u);
+        assert!(!get_args(&[]).settings(&Defaults::default()).unwrap().m3u);
         assert_eq!(s.naming.single, "{artist} - {title}");
         assert_eq!(s.naming.album, naming::DEFAULT_ALBUM);
         let n = get_args(&["--name", "{title}"])

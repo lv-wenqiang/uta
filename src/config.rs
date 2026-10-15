@@ -40,7 +40,7 @@ pub struct Defaults {
     pub album_name: Option<String>,
     /// 下载存档文件，支持 `~/` 开头；不配置则不用存档
     pub archive: Option<String>,
-    /// 歌单 / 榜单 / 专辑下载后写 `.m3u8` 播放列表，未配置为 true
+    /// 歌单 / 榜单 / 专辑下载后写 `.m3u8` 播放列表，未配置为 false
     pub m3u: Option<bool>,
 }
 
