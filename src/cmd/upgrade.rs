@@ -68,12 +68,18 @@ fn base(p: &Path) -> String {
         .unwrap_or_else(|| p.display().to_string())
 }
 
-/// 把原文件移到备份目录，并在汇总里记下去向。
+/// 把原文件移到备份目录，并在汇总里记下原文件与去向（失败时记下错误）。
 fn replace(root: &Path, original: &Path, new: &Path) -> Result<PathBuf> {
     let to = upgrade::backup_path(root, original);
-    upgrade::move_file(original, &to)?;
-    report::set_replaced(new, &to);
-    Ok(to)
+    let r = upgrade::move_file(original, &to);
+    report::annotate(new, |e| {
+        e.original = Some(original.display().to_string());
+        match &r {
+            Ok(()) => e.replaced = Some(to.display().to_string()),
+            Err(err) => e.error = Some(format!("原文件移动失败：{err:#}")),
+        }
+    });
+    r.map(|()| to)
 }
 
 /// 待升级的一项：(扫描根, 原文件, 解析结果, 新文件路径)。
@@ -110,14 +116,22 @@ pub async fn upgrade(
             Found::Unmatched(why) => {
                 unmatched += 1;
                 eprintln!("? {name}：{why}");
+                report::record_file(report::Status::Unresolved, file, Some(why));
             }
             Found::Failed(e) => {
                 failed += 1;
                 eprintln!("✘ {name}：{e:#}");
+                report::record_file(report::Status::Failed, file, Some(format!("{e:#}")));
             }
             Found::NoLossless(song) => {
                 kept += 1;
-                report::record_song(report::Status::Unresolved, &song, Some("拿不到无损".into()));
+                let mut e = report::Entry::from_song(
+                    report::Status::Unresolved,
+                    &song,
+                    Some("拿不到无损".into()),
+                );
+                e.original = Some(file.display().to_string());
+                report::push(e);
                 eprintln!("· {name}：拿不到无损，保持不变");
             }
             Found::Ready(item) => match upgrade::target_path(file, &item.resolved.probe.ext) {
@@ -138,6 +152,23 @@ pub async fn upgrade(
             },
         }
     }
+    // 多个原文件升级到同一目标（a.mp3、a.m4a → a.flac）：只升级第一个，免得并发写同一个文件
+    let targets: Vec<PathBuf> = todo.iter().map(|(.., t)| t.clone()).collect();
+    let claimed = upgrade::claim_targets(&targets);
+    let mut won: Vec<Todo> = Vec::with_capacity(todo.len());
+    for ((root, file, item, target), first) in todo.into_iter().zip(claimed) {
+        if first {
+            won.push((root, file, item, target));
+            continue;
+        }
+        kept += 1;
+        let msg = format!("与其他文件升级到同一个 {}，本次跳过", base(&target));
+        eprintln!("· {}：{msg}", base(file));
+        let mut e = report::Entry::from_song(report::Status::Skipped, &item.song, Some(msg));
+        e.original = Some(file.display().to_string());
+        report::push(e);
+    }
+    let todo = won;
     if dry_run || todo.is_empty() {
         eprintln!(
             "完成：可升级 {}，保持不变 {kept}，未匹配 {unmatched}，失败 {failed}",

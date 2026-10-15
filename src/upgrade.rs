@@ -53,6 +53,16 @@ pub fn backup_path(root: &Path, file: &Path) -> PathBuf {
         .expect("总能找到不存在的文件名")
 }
 
+/// 多个原文件升级到同一目标（如 `a.mp3` 与 `a.m4a` → `a.flac`）时只让第一个下载：
+/// 返回每项是否拿到了目标（大小写不敏感，与 `download::plan_paths` 一致）。
+pub fn claim_targets(targets: &[PathBuf]) -> Vec<bool> {
+    let mut seen = HashSet::new();
+    targets
+        .iter()
+        .map(|t| seen.insert(t.display().to_string().to_lowercase()))
+        .collect()
+}
+
 /// 展开输入为 (扫描根, 文件)：目录的根是它自己，单个文件的根是所在目录；
 /// 只保留有损文件，同一文件只取第一次出现。
 pub fn with_roots(inputs: &[PathBuf]) -> Result<Vec<(PathBuf, PathBuf)>> {
@@ -65,7 +75,7 @@ pub fn with_roots(inputs: &[PathBuf]) -> Result<Vec<(PathBuf, PathBuf)>> {
             input.parent().map(Path::to_path_buf).unwrap_or_default()
         };
         for f in retag::collect_files(std::slice::from_ref(input))? {
-            if is_lossy(&f) && seen.insert(f.clone()) {
+            if is_lossy(&f) && seen.insert(retag::same_file_key(&f)) {
                 out.push((root.clone(), f));
             }
         }
@@ -157,6 +167,30 @@ mod tests {
         );
         let single = with_roots(&[root.join("sub/b.ogg")]).unwrap();
         assert_eq!(single, vec![(root.join("sub"), root.join("sub/b.ogg"))]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn colliding_targets_only_first_wins() {
+        let t = |s: &str| PathBuf::from(s);
+        assert_eq!(
+            claim_targets(&[
+                t("/m/a.flac"),
+                t("/m/A.FLAC"),
+                t("/m/b.flac"),
+                t("/m/a.flac")
+            ]),
+            [true, false, true, false]
+        );
+    }
+
+    #[test]
+    fn same_file_two_spellings_once() {
+        let root = tmpdir("spell");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/a.mp3"), b"").unwrap();
+        let got = with_roots(&[root.clone(), root.join("sub/../sub/a.mp3")]).unwrap();
+        assert_eq!(got.len(), 1);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

@@ -243,7 +243,7 @@ duration within 5s), and only lossless links (sq or better) are accepted. The ne
 new extension (`晴天 - 周杰伦.mp3` → `晴天 - 周杰伦.flac`). After a successful download the original is moved to
 `<scanned dir>/.uta-replaced/<relative path>` (` (1)` is appended on name clashes) for you to delete once checked; if the download
 fails the original is left alone. When a lossless file with the target name already exists, nothing is downloaded and only the original
-is moved. The download archive is not used for skipping (upgraded songs are usually in it already), but successful upgrades are recorded.
+is moved; when several originals map to the same new file (e.g. `a.mp3` and `a.m4a`), only the first is upgraded. The download archive is not used for skipping (upgraded songs are usually in it already), but successful upgrades are recorded.
 `.uta-replaced/` is never scanned by `upgrade` / `tag` / `dupes`. Exit code is 1 if any file was unmatched or failed.
 
 | Option | Default | Description |
@@ -253,7 +253,7 @@ is moved. The download archive is not used for skipping (upgraded songs are usua
 | `-j` / `-J` | `8` / `4` | Matching / download concurrency |
 | `--no-fallback` | off | Don't look for links on another source |
 | `--dry-run` | off | Only list what each file would be upgraded to; download nothing |
-| `--report <FILE>` | none | JSON summary; each entry also has `replaced` (where the original went) |
+| `--report <FILE>` | none | JSON summary; entries also have `original` and `replaced` (where the original went) |
 
 ### `uta sync [name or number...]`
 
@@ -300,7 +300,7 @@ then bit depth, sample rate, bitrate and file size. `--json` prints
 ```
 
 `status` is `downloaded`, `skipped` (file already exists), `failed`, `unresolved` (no suitable link) or `archived` (in the download
-archive). Empty fields are omitted; there are also `fallback` (the source of a cross-source link), `error` and `replaced` (upgrade).
+archive). Empty fields are omitted; there are also `fallback` (the source of a cross-source link), `error`, and for upgrade `original` (the original file) and `replaced` (where it was moved). Upgrade also lists every unmatched or unreadable file (with only `original` and `error`).
 The summary is written even when downloads fail or Ctrl-C is pressed, covering what finished.
 
 ### Endpoint circuit breakers

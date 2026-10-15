@@ -224,7 +224,7 @@ QQ 如 `https://y.qq.com/n/ryqq/profile/create?uin=owEz7enz7eolov**`、链接里
 把已有的有损文件（mp3 / m4a / ogg）升级为无损。匹配规则同 `uta tag`（标签或文件名，歌名、歌手一致，时长相差 ≤5 秒），
 只接受无损（至少 sq）链接；新文件放在原位置、沿用原文件名、只换扩展名（`晴天 - 周杰伦.mp3` → `晴天 - 周杰伦.flac`）。
 下载成功后原文件移到 `<扫描目录>/.uta-replaced/<相对路径>`（重名时加 ` (1)`），可确认后自行删除；下载失败时原文件不动。
-目标位置已有同名无损文件时不重复下载，只移走原文件。不按下载存档跳过（升级的歌通常都在存档里），成功后照常记入存档。
+目标位置已有同名无损文件时不重复下载，只移走原文件；多个原文件对应同一个新文件（如 `a.mp3` 与 `a.m4a`）时只升级第一个。不按下载存档跳过（升级的歌通常都在存档里），成功后照常记入存档。
 `.uta-replaced/` 目录不会被 `upgrade` / `tag` / `dupes` 再扫描。有未匹配或失败的文件时退出码为 1。
 
 | 选项 | 默认 | 说明 |
@@ -234,7 +234,7 @@ QQ 如 `https://y.qq.com/n/ryqq/profile/create?uin=owEz7enz7eolov**`、链接里
 | `-j` / `-J` | `8` / `4` | 匹配解析并发 / 下载并发 |
 | `--no-fallback` | 关 | 不从其他音源补链接 |
 | `--dry-run` | 关 | 只列出每个文件能升级到什么档位、多大，不下载 |
-| `--report <FILE>` | 不写 | 下载汇总 JSON，每条多一个 `replaced`（原文件去向） |
+| `--report <FILE>` | 不写 | 下载汇总 JSON，每条多 `original`（原文件）与 `replaced`（原文件去向） |
 
 ### `uta sync [名字或序号...]`
 
@@ -278,7 +278,7 @@ num = 50                       # 可选；前 N 首（artist-top 默认 50；use
 ```
 
 `status`：`downloaded`（已下载）、`skipped`（文件已存在）、`failed`、`unresolved`（拿不到符合要求的链接）、`archived`（在下载存档中）。
-没有值的字段省略；另有 `fallback`（跨音源补链时链接所属音源）、`error`、`replaced`（upgrade）。有失败或 Ctrl-C 时也会写出已完成的部分。
+没有值的字段省略；另有 `fallback`（跨音源补链时链接所属音源）、`error`，以及 upgrade 的 `original`（原文件）、`replaced`（原文件移到的位置）。upgrade 中未匹配或读取失败的文件也各有一条（只有 `original` 与 `error`）。有失败或 Ctrl-C 时也会写出已完成的部分。
 
 ### 接口熔断
 

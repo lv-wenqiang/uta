@@ -27,8 +27,12 @@ pub enum Status {
 #[derive(Debug, Clone, Serialize)]
 pub struct Entry {
     pub status: Status,
+    /// 以下三项在只有文件、没有对应歌曲的记录（upgrade 未匹配）中为空，省略
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub source: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub title: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub artist: String,
@@ -47,6 +51,9 @@ pub struct Entry {
     pub fallback: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// upgrade：原文件
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original: Option<String>,
     /// upgrade：原文件移到的位置
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replaced: Option<String>,
@@ -67,6 +74,27 @@ impl Entry {
             size: None,
             fallback: None,
             error,
+            original: None,
+            replaced: None,
+        }
+    }
+
+    /// 只有文件、没有对应歌曲（upgrade 中未匹配 / 读取失败的文件）。
+    pub fn from_file(status: Status, original: &Path, error: Option<String>) -> Entry {
+        Entry {
+            status,
+            source: String::new(),
+            id: String::new(),
+            title: String::new(),
+            artist: String::new(),
+            album: String::new(),
+            path: None,
+            quality: None,
+            ext: None,
+            size: None,
+            fallback: None,
+            error,
+            original: Some(original.display().to_string()),
             replaced: None,
         }
     }
@@ -92,8 +120,8 @@ impl Report {
         self.entries.lock().expect("报告锁").push(e);
     }
 
-    /// 给最近一条路径为 `path` 的记录补上原文件去向。
-    pub fn set_replaced(&self, path: &Path, replaced: &Path) {
+    /// 修改最近一条路径为 `path` 的记录。
+    pub fn annotate(&self, path: &Path, f: impl FnOnce(&mut Entry)) {
         let p = path.display().to_string();
         let mut es = self.entries.lock().expect("报告锁");
         if let Some(e) = es
@@ -101,7 +129,7 @@ impl Report {
             .rev()
             .find(|e| e.path.as_deref() == Some(p.as_str()))
         {
-            e.replaced = Some(replaced.display().to_string());
+            f(e);
         }
     }
 
@@ -139,6 +167,12 @@ fn current() -> Option<&'static Report> {
     GLOBAL.get().map(|(_, r)| r)
 }
 
+pub fn push(e: Entry) {
+    if let Some(r) = current() {
+        r.push(e);
+    }
+}
+
 pub fn record_song(status: Status, song: &Song, error: Option<String>) {
     if let Some(r) = current() {
         r.push(Entry::from_song(status, song, error));
@@ -162,9 +196,16 @@ pub fn record_outcome(item: &Item, path: &Path, outcome: &Outcome) {
     r.push(e);
 }
 
-pub fn set_replaced(path: &Path, replaced: &Path) {
+pub fn record_file(status: Status, original: &Path, error: Option<String>) {
     if let Some(r) = current() {
-        r.set_replaced(path, replaced);
+        r.push(Entry::from_file(status, original, error));
+    }
+}
+
+/// 修改最近一条路径为 `path` 的记录（未安装时什么也不做）。
+pub fn annotate(path: &Path, f: impl FnOnce(&mut Entry)) {
+    if let Some(r) = current() {
+        r.annotate(path, f);
     }
 }
 
@@ -211,6 +252,31 @@ mod tests {
     }
 
     #[test]
+    fn file_entries_and_annotate() {
+        let r = Report::default();
+        r.push(Entry::from_file(
+            Status::Failed,
+            Path::new("/m/x.mp3"),
+            Some("没有对得上的结果".into()),
+        ));
+        let mut e = Entry::from_song(Status::Downloaded, &song(), None);
+        e.path = Some("/m/晴天 - 周杰伦.flac".into());
+        r.push(e);
+        r.annotate(Path::new("/m/晴天 - 周杰伦.flac"), |e| {
+            e.original = Some("/m/晴天 - 周杰伦.mp3".into());
+            e.error = Some("原文件移动失败".into());
+        });
+        let v: serde_json::Value = serde_json::to_value(r.summary()).unwrap();
+        let f = &v["items"][0];
+        assert_eq!(f["status"], "failed");
+        assert_eq!(f["original"], "/m/x.mp3");
+        assert!(f.get("id").is_none() && f.get("source").is_none() && f.get("title").is_none());
+        assert_eq!(v["items"][1]["original"], "/m/晴天 - 周杰伦.mp3");
+        assert_eq!(v["items"][1]["error"], "原文件移动失败");
+        assert_eq!(v["failed"].as_u64(), Some(1));
+    }
+
+    #[test]
     fn summary_counts_and_omits_empty_fields() {
         let r = Report::default();
         r.push(Entry::from_song(Status::Archived, &song(), None));
@@ -222,10 +288,9 @@ mod tests {
         let mut e = Entry::from_song(Status::Downloaded, &song(), None);
         e.path = Some("/m/晴天 - 周杰伦.flac".into());
         r.push(e);
-        r.set_replaced(
-            Path::new("/m/晴天 - 周杰伦.flac"),
-            Path::new("/m/.uta-replaced/晴天 - 周杰伦.mp3"),
-        );
+        r.annotate(Path::new("/m/晴天 - 周杰伦.flac"), |e| {
+            e.replaced = Some("/m/.uta-replaced/晴天 - 周杰伦.mp3".into())
+        });
         let v: serde_json::Value = serde_json::to_value(r.summary()).unwrap();
         assert_eq!(
             (

@@ -21,6 +21,7 @@ const EXTS: &[&str] = &["flac", "mp3", "m4a", "ogg"];
 const SEARCH_LIMIT: usize = 5;
 
 /// 展开命令行给出的文件与目录（目录递归），只保留支持的音频文件，按路径排序去重。
+/// 同一文件的不同写法（`a/../x.flac`、相对 / 绝对路径）只保留第一个，免得 dupes 把文件当成自己的重复。
 pub fn collect_files(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     for p in inputs {
@@ -32,9 +33,16 @@ pub fn collect_files(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
         }
     }
     out.retain(|p| is_audio(p));
+    // 按出现顺序去重（保留最先给出的写法），再排序
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|p| seen.insert(same_file_key(p)));
     out.sort();
-    out.dedup();
     Ok(out)
+}
+
+/// 判断是否同一文件用的键：能规范化就用规范路径（解析 `..`、符号链接），否则原样。
+pub fn same_file_key(p: &Path) -> PathBuf {
+    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
@@ -347,7 +355,9 @@ mod tests {
         ] {
             std::fs::write(dir.join(f), b"").unwrap();
         }
-        let files = collect_files(&[dir.clone(), dir.join("x.flac")]).unwrap();
+        // 同一文件的不同写法只算一次
+        let files =
+            collect_files(&[dir.clone(), dir.join("x.flac"), dir.join("a/../x.flac")]).unwrap();
         let rel: Vec<_> = files
             .iter()
             .map(|f| {
