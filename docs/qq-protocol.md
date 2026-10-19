@@ -193,7 +193,8 @@ Python 版 `GET https://api.xcvts.cn/api/music/qq?apiKey={key}&mid={mid}&type={q
   即大约每分钟 17 次左右。退避 1.5s/3s 等不过这个窗口，所以重试耗尽即熔断。
   熔断实测：只开 tang 解析 20 首，16 首拿到无损，触发限流后只告警一次，其余直接放弃，共 19s。
   Rust 版：全局最多 2 个并发请求；被限流时退避重试（1.5s、3s），仍失败则本次运行熔断不再请求。
-- Rust 版第三方接口顺序：vkeys → haitang（§3.2e）→ tang，拿到 SQ 及以上即停；否则继续问下一个，取档位最高的。
+- Rust 版第三方接口顺序：vkeys → haitang（§3.2e）→ tang，取档位最高的。haitang 能给母带：没到最高档位（如 vkeys 只给 SQ）就问它，
+  此时只要比已有档位高的（只请求 jymaster）；tang 只在仍没有 SQ 时才问。
   只开 tang 时（模拟 vkeys 失效）十一月的萧邦 10 首全部拿到全景声 / SQ。
 - 同一后端的 `api.nki.pw`（需 key）与 `api.hk0.cc` 响应格式相同但每次 11–13s，不接入。
 

@@ -147,9 +147,19 @@ pub fn haitang_url(v: &Value) -> Option<&str> {
 }
 
 /// haitang：先要 jymaster，拿不到无损再要 lossless。档位按返回链接的文件名判断（服务端会自动降档）。
-async fn via_haitang(session: &Session, song: &Song, max_level: Level) -> Option<Resolved> {
+/// `floor` 为前面接口已拿到的档位：只要比它高的（vkeys 给了 SQ 时只问母带）。
+async fn via_haitang(
+    session: &Session,
+    song: &Song,
+    max_level: Level,
+    floor: Option<Level>,
+) -> Option<Resolved> {
     let url = session.config.haitang.url.trim();
-    let levels: Vec<_> = HAITANG_LEVELS.iter().filter(|l| l.1 <= max_level).collect();
+    let above_floor = |l: Level| floor.is_none_or(|f| l > f);
+    let levels: Vec<_> = HAITANG_LEVELS
+        .iter()
+        .filter(|l| l.1 <= max_level && above_floor(l.1))
+        .collect();
     for (i, &&(param, _)) in levels.iter().enumerate() {
         if session.breakers.reason(HAITANG_KEY).is_some() {
             return None;
@@ -188,7 +198,7 @@ async fn via_haitang(session: &Session, song: &Song, max_level: Level) -> Option
         };
         // 还有下一档可要时，有损结果先不收
         let last = i + 1 == levels.len();
-        if level > max_level || (level < Level::Sq && !last) {
+        if level > max_level || !above_floor(level) || (level < Level::Sq && !last) {
             debug!(mid = %song.id, param, label, "haitang 档位不符，换下一档");
             continue;
         }
@@ -283,20 +293,29 @@ async fn via_tang(session: &Session, song: &Song, max_level: Level) -> Option<Re
     None
 }
 
-/// 第三方接口：vkeys → haitang → tang。拿到 SQ 及以上即停；否则继续问下一个，取档位最高的。
+/// 已拿到 `best` 档位时还要不要问 `next`：haitang 能给母带，没到最高档位就继续问；
+/// 其余接口拿到 SQ 及以上即停。
+fn satisfied(next: Source, best: Level, max_level: Level) -> bool {
+    match next {
+        Source::Haitang => best >= max_level,
+        _ => best >= Level::Sq.min(max_level),
+    }
+}
+
+/// 第三方接口：vkeys → haitang → tang，按 `satisfied` 决定是否继续问下一个，取档位最高的。
 async fn via_l1(session: &Session, song: &Song, max_level: Level) -> Option<Resolved> {
     let cfg = &session.config;
     let mut best: Option<Resolved> = None;
     for source in [Source::Vkeys, Source::Haitang, Source::Tang] {
-        if best
-            .as_ref()
-            .is_some_and(|b| b.level >= Level::Sq.min(max_level))
-        {
-            break;
+        let floor = best.as_ref().map(|b| b.level);
+        if floor.is_some_and(|f| satisfied(source, f, max_level)) {
+            continue;
         }
         let r = match source {
             Source::Vkeys if cfg.vkeys.enabled() => via_vkeys(session, song, max_level).await,
-            Source::Haitang if cfg.haitang.enabled() => via_haitang(session, song, max_level).await,
+            Source::Haitang if cfg.haitang.enabled() => {
+                via_haitang(session, song, max_level, floor).await
+            }
             Source::Tang if cfg.tang.enabled() => via_tang(session, song, max_level).await,
             _ => None,
         };
@@ -388,7 +407,7 @@ pub async fn check(session: &Session, paid: &Song, free: &Song) -> Vec<ProviderC
         check_provider(
             "haitang",
             cfg.haitang.enabled(),
-            via_haitang(session, paid, max)
+            via_haitang(session, paid, max, None)
         ),
         check_provider("tang", cfg.tang.enabled(), via_tang(session, paid, max)),
         check_provider("官方", true, via_official(session, free, max)),
@@ -477,6 +496,21 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn third_party_stop_rule() {
+        use Level::*;
+        // vkeys 只给 SQ：默认（母带）还要问 haitang，但不再问 tang
+        assert!(!satisfied(Source::Haitang, Sq, Master));
+        assert!(satisfied(Source::Tang, Sq, Master));
+        // 已是母带，或最高档位就是 SQ：都不再问
+        assert!(satisfied(Source::Haitang, Master, Master));
+        assert!(satisfied(Source::Haitang, Sq, Sq));
+        // 有损时两者都要问
+        assert!(!satisfied(Source::Haitang, Hq, Master));
+        assert!(!satisfied(Source::Tang, Hq, Master));
+        assert!(satisfied(Source::Tang, Hq, Hq));
     }
 
     #[test]

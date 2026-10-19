@@ -45,7 +45,7 @@
 7. `--max-quality` 限制最高档位（默认 master，与 Python 行为一致）。
 8. 下载请求用"连接 5s + 读取空闲 15s"代替 15s 总超时（单首可达 200MB）；目标文件已存在则跳过（Python 是另存为 `(1)`）。
 9. 例外接入 L2 的 tang 作为无损备用源（L1 中 xcvts、317ak、xingmian 均已失效，只剩 vkeys）；tang 有并发与配额限流，见协议文档。
-   另接入 MusicFree 社区插件里的 haitang（无 key，顺序 vkeys → haitang → tang；先 jymaster 再 lossless；只收 QQ 官方 CDN 链接）。
+   另接入 MusicFree 社区插件里的 haitang（无 key，顺序 vkeys → haitang → tang；先 jymaster 再 lossless；只收 QQ 官方 CDN 链接；vkeys 只给到 SQ 时也问它要母带）。
 10. 断点续传：`.part` + `.part.etag`，`Range` + `If-Range`；下载失败与 Ctrl-C 保留 `.part`。
 11. 网易云：不用 musicdl 自带的默认 `MUSIC_U` Cookie（不做登录）；第三方只接无 key 的 tmetu / chksz / jfjt / yutangxiaowu / cocodownloader / bugpk（被风控或重试后仍连不上时熔断；接口定义集中在 `netease/third_party.rs`），
     不接需要 key 或动态密钥的；拿到无损及以上即停。

@@ -321,6 +321,7 @@ A third-party endpoint that is blocked by risk control (30 minutes), still unrea
 | `uta doctor [-s qq,163]` | Check search, lyrics and every download endpoint per source (run this first if downloads fail); `-s` defaults to `[defaults] source` |
 | `uta config path` | Show the config file path |
 | `uta config init [--force]` | Write a config file from the example; `--force` overwrites an existing one |
+| `uta config update [--dry-run]` | Append third-party endpoint sections added in newer versions to an existing config file (existing content is left untouched); `--dry-run` only prints them |
 | `uta completions <SHELL>` | Print a completion script: `bash`, `zsh`, `fish`, `powershell`, `elvish` |
 
 ### Exit codes
@@ -336,13 +337,17 @@ A third-party endpoint that is blocked by risk control (30 minutes), still unrea
 ```bash
 uta config init      # create the config file (same content as config.example.toml)
 uta config path      # show the config file path
+uta config update    # after upgrading uta: add newly supported endpoints to an existing config
 ```
 
 The config file lives at `~/.config/uta/config.toml` on Linux (the platform config directory elsewhere), or pass `--config <path>`.
 Third-party endpoint URLs are **only** read from the config file and are never compiled into the binary.
 
 - `[vkeys]` / `[haitang]` / `[tang]`: QQ Music third-party endpoints, tried in this order. vkeys is the primary one;
-  haitang (master, else lossless; 2–9 s per request) and tang (rate-limited) are fallbacks when vkeys can't provide lossless. Without them only the official endpoint is used (usually no lossless).
+  haitang (master, else lossless; 2–9 s per request) is asked whenever vkeys didn't reach the top quality (e.g. only SQ),
+  and tang (rate-limited) only when there is still no lossless. Without them only the official endpoint is used (usually no lossless).
+  When the config file lacks an endpoint section that a newer uta knows about, a hint suggests `uta config update`; to turn an
+  endpoint off on purpose, keep its section with `url = ""`.
 - `[netease.tmetu]` / `[netease.chksz]` / `[netease.jfjt]` / `[netease.yutangxiaowu]` / `[netease.cocodownloader]` / `[netease.bugpk]`:
   NetEase third-party endpoints (no keys needed), tried in this order; an endpoint that is unreachable or blocked is skipped
   for a while (see "Endpoint circuit breakers"). Without them only the

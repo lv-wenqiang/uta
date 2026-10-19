@@ -15,7 +15,7 @@ use crate::report;
 #[command(
     name = "uta",
     version,
-    about = "音乐搜索 / 下载，支持 QQ 音乐、网易云音乐（仅供学习研究，禁止商业用途）"
+    about = "音乐搜索 / 下载，支持 QQ 音乐、网易云音乐、咪咕音乐（仅供学习研究，禁止商业用途）"
 )]
 pub struct Cli {
     /// 配置文件路径（默认 ~/.config/uta/config.toml）
@@ -372,6 +372,12 @@ pub enum ConfigAction {
         /// 已存在时覆盖
         #[arg(long)]
         force: bool,
+    },
+    /// 把新版本新增的第三方接口段追加到已有配置文件末尾（不改动已有内容）
+    Update {
+        /// 只打印要追加的内容，不写入
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -736,6 +742,12 @@ mod tests {
             Cli::parse_from(["uta", "config", "init", "--force"]).command,
             Command::Config {
                 action: ConfigAction::Init { force: true }
+            }
+        ));
+        assert!(matches!(
+            Cli::parse_from(["uta", "config", "update", "--dry-run"]).command,
+            Command::Config {
+                action: ConfigAction::Update { dry_run: true }
             }
         ));
     }

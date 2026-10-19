@@ -94,6 +94,16 @@ async fn run(cli: Cli) -> Result<bool> {
         eprintln!(
             "提示：未配置第三方接口（见 config.example.toml），只能使用官方接口，通常拿不到无损。"
         );
+    } else if resolves && !migu_only && !config.missing_endpoints.is_empty() {
+        eprintln!(
+            "提示：配置文件缺少新增的第三方接口 {}，运行 uta config update 补上（不想用可在配置里写 url = \"\" 关闭）。",
+            config
+                .missing_endpoints
+                .iter()
+                .map(|n| format!("[{n}]"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
     }
     let proxy = match cli.proxy.as_deref().or(config.network.proxy.as_deref()) {
         Some(p) => net::parse_proxy(p)?,

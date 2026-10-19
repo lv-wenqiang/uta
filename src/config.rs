@@ -28,6 +28,80 @@ pub struct Config {
     /// 已移除的 xcvts 接口（已下架）：旧配置里的这一段只提示、不报错。
     #[serde(rename = "xcvts")]
     legacy_xcvts: Option<toml::Value>,
+    /// 配置文件里缺少、示例配置里有的第三方接口段（如 `haitang`），由 `load` 填写
+    #[serde(skip)]
+    pub missing_endpoints: Vec<String>,
+}
+
+/// 内置的示例配置（`uta config init` 写出的内容）。
+pub const EXAMPLE: &str = include_str!("../config.example.toml");
+
+/// 示例配置里的一个第三方接口段。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExampleSection {
+    /// 表名，如 `haitang`、`netease.bugpk`
+    pub name: String,
+    /// 原文：表头、注释与 `url` 行
+    pub text: String,
+}
+
+/// 示例配置里的第三方接口段（含 `url` 的表，到空行为止），按出现顺序。
+pub fn example_endpoints() -> Vec<ExampleSection> {
+    let mut out = Vec::new();
+    let mut cur: Option<ExampleSection> = None;
+    for line in EXAMPLE.lines().chain([""]) {
+        let t = line.trim();
+        if t.is_empty() {
+            if let Some(s) = cur.take()
+                && s.text.lines().any(|l| l.trim_start().starts_with("url ="))
+            {
+                out.push(s);
+            }
+        } else if let Some(name) = t.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
+            cur = Some(ExampleSection {
+                name: name.to_string(),
+                text: line.to_string(),
+            });
+        } else if let Some(s) = cur.as_mut() {
+            s.text.push('\n');
+            s.text.push_str(line);
+        }
+    }
+    out
+}
+
+/// 用户配置原文里缺少的第三方接口段（写了 `url = ""` 的算已有）。
+pub fn missing_endpoints(user_text: &str) -> Result<Vec<ExampleSection>> {
+    let table: toml::Table = toml::from_str(user_text)?;
+    let has = |name: &str| {
+        let mut node = Some(&table);
+        for key in name.split('.') {
+            node = node
+                .and_then(|t| t.get(key))
+                .and_then(toml::Value::as_table);
+        }
+        node.is_some()
+    };
+    Ok(example_endpoints()
+        .into_iter()
+        .filter(|s| !has(&s.name))
+        .collect())
+}
+
+/// 把缺少的接口段追加到用户配置原文末尾（不改动已有内容）。
+pub fn append_endpoints(user_text: &str, sections: &[ExampleSection]) -> String {
+    let mut out = user_text.trim_end().to_string();
+    if !out.is_empty() {
+        out.push_str("\n\n");
+    }
+    out.push_str(&format!(
+        "# 以下由 uta config update 补充（uta {}）\n",
+        env!("CARGO_PKG_VERSION")
+    ));
+    let body: Vec<&str> = sections.iter().map(|s| s.text.as_str()).collect();
+    out.push_str(&body.join("\n\n"));
+    out.push('\n');
+    out
 }
 
 /// `[[sync]]` 的订阅类型。
@@ -232,8 +306,12 @@ impl Config {
         match std::fs::read_to_string(&path) {
             Ok(text) => {
                 debug!(path = %path.display(), "读取配置");
-                Config::parse(&text)
-                    .with_context(|| format!("配置文件格式错误：{}", path.display()))
+                let mut c = Config::parse(&text)
+                    .with_context(|| format!("配置文件格式错误：{}", path.display()))?;
+                c.missing_endpoints = missing_endpoints(&text)
+                    .map(|v| v.into_iter().map(|s| s.name).collect())
+                    .unwrap_or_default();
+                Ok(c)
             }
             Err(e) if !required && e.kind() == std::io::ErrorKind::NotFound => {
                 debug!(path = %path.display(), "配置文件不存在，使用空配置");
@@ -390,7 +468,7 @@ mod tests {
 
     #[test]
     fn example_file_parses() {
-        let c = Config::parse(include_str!("../config.example.toml")).unwrap();
+        let c = Config::parse(EXAMPLE).unwrap();
         assert!(c.vkeys.enabled() && c.haitang.enabled() && c.tang.enabled());
         let n = &c.netease;
         // 示例里每个网易云第三方接口都要有地址
@@ -402,6 +480,51 @@ mod tests {
             );
         }
         assert!(c.legacy_xcvts.is_none());
+    }
+
+    #[test]
+    fn example_endpoint_sections() {
+        let names: Vec<String> = example_endpoints().into_iter().map(|s| s.name).collect();
+        assert_eq!(&names[..3], ["vkeys", "haitang", "tang"]);
+        // 每个网易云第三方接口都在，且 [network] / [defaults] 不算接口段
+        for p in crate::netease::third_party::PROVIDERS {
+            assert!(names.contains(&format!("netease.{}", p.name)));
+        }
+        assert_eq!(
+            names.len(),
+            3 + crate::netease::third_party::PROVIDERS.len()
+        );
+        let haitang = &example_endpoints()[1];
+        assert!(haitang.text.starts_with("[haitang]\n# "));
+        assert!(haitang.text.ends_with("resolve-url\""));
+    }
+
+    #[test]
+    fn missing_and_append() {
+        // 0.3.0 时代的配置：没有 haitang；tang 写了空地址（主动关闭）也算已有
+        let old = "[vkeys]\nurl = \"https://v\"\n\n[tang]\nurl = \"\"\n\n[netease]\ntmetu = { url = \"https://t\" }\n\n[[sync]]\nkind = \"chart\"\ntarget = \"热歌榜\"\n";
+        let missing: Vec<String> = missing_endpoints(old)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert!(missing.contains(&"haitang".to_string()));
+        assert!(missing.contains(&"netease.bugpk".to_string()));
+        assert!(
+            !missing
+                .iter()
+                .any(|n| n == "vkeys" || n == "tang" || n == "netease.tmetu")
+        );
+        // 追加后：原内容不变、能解析、不再缺少；[[sync]] 后面接新表也不会并进去
+        let sections = missing_endpoints(old).unwrap();
+        let new = append_endpoints(old, &sections);
+        assert!(new.starts_with(old.trim_end()));
+        let c = Config::parse(&new).unwrap();
+        assert!(c.haitang.enabled() && c.netease.bugpk.enabled() && !c.tang.enabled());
+        assert_eq!(c.sync.len(), 1);
+        assert!(missing_endpoints(&new).unwrap().is_empty());
+        // 示例配置自身什么都不缺
+        assert!(missing_endpoints(EXAMPLE).unwrap().is_empty());
     }
 
     #[test]

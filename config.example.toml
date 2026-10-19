@@ -8,7 +8,7 @@
 url = "https://api.vkeys.cn/music/tencent/song/link"
 
 [haitang]
-# 无需鉴权；vkeys 拿不到无损时的备用源（先要臻品母带，没有再要 SQ 无损），单次约 2–9 秒
+# 无需鉴权；vkeys 拿不到母带时问它（先要臻品母带，没有再要 SQ 无损），单次约 2–9 秒
 url = "https://musicserver.haitangw.cc/v1/music/resolve-url"
 
 [tang]
