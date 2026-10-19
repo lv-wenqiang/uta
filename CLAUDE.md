@@ -19,7 +19,7 @@
 - 模块划分建议：
   - `qq/api.rs`（comm 构造、musicu 请求）
   - `qq/search.rs`
-  - `qq/resolve.rs`（vkeys / tang / GetVkey）
+  - `qq/resolve.rs`（vkeys / haitang / tang / GetVkey）
   - `probe.rs`（HEAD/GET 嗅探）
   - `lyric.rs`
   - `download.rs`
@@ -37,7 +37,7 @@
 ## 与 Python 版的有意差异
 
 1. vkeys 某档无 url 时降档继续（Python 是直接放弃该接口）。
-2. 只保留 L1 的 vkeys + 官方 GetVkey；不移植 L2~L4（例外：tang，见第 9 条）。xcvts 已下架，已移除。
+2. 只保留 L1 的 vkeys + 官方 GetVkey；不移植 L2~L4（例外：tang、haitang，见第 9 条）。xcvts 已下架，已移除。
 3. `--lossless`：L1 拿不到无损就直接丢弃该结果，不走兜底。
 4. ~~MVP 阶段 QIMEI36 用回落常量~~ —— 实测回落常量被按 QIMEI36 限流（搜索周期性返回空），改为默认请求真实 qimei（`qimei` feature），失败用随机 36 位 hex，**不用回落常量**；搜索空结果时换 QIMEI36 重试。详见 `docs/qq-protocol.md`。
 5. 官方 GetVkey 一次请求带全部品质文件名（批量），不逐档串行。
@@ -45,6 +45,7 @@
 7. `--max-quality` 限制最高档位（默认 master，与 Python 行为一致）。
 8. 下载请求用"连接 5s + 读取空闲 15s"代替 15s 总超时（单首可达 200MB）；目标文件已存在则跳过（Python 是另存为 `(1)`）。
 9. 例外接入 L2 的 tang 作为无损备用源（L1 中 xcvts、317ak、xingmian 均已失效，只剩 vkeys）；tang 有并发与配额限流，见协议文档。
+   另接入 MusicFree 社区插件里的 haitang（无 key，顺序 vkeys → haitang → tang；先 jymaster 再 lossless；只收 QQ 官方 CDN 链接）。
 10. 断点续传：`.part` + `.part.etag`，`Range` + `If-Range`；下载失败与 Ctrl-C 保留 `.part`。
 11. 网易云：不用 musicdl 自带的默认 `MUSIC_U` Cookie（不做登录）；第三方只接无 key 的 tmetu / chksz / jfjt / yutangxiaowu / cocodownloader / bugpk（被风控或重试后仍连不上时熔断；接口定义集中在 `netease/third_party.rs`），
     不接需要 key 或动态密钥的；拿到无损及以上即停。

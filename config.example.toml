@@ -7,8 +7,12 @@
 # 无需鉴权
 url = "https://api.vkeys.cn/music/tencent/song/link"
 
+[haitang]
+# 无需鉴权；vkeys 拿不到无损时的备用源（先要臻品母带，没有再要 SQ 无损），单次约 2–9 秒
+url = "https://musicserver.haitangw.cc/v1/music/resolve-url"
+
 [tang]
-# 无需鉴权；vkeys 拿不到无损时的备用源（最高全景声 / SQ 无损，没有臻品母带）
+# 无需鉴权；vkeys、haitang 都拿不到无损时的备用源（最高全景声 / SQ 无损，没有臻品母带）
 url = "https://tang.api.s01s.cn/music_open_api.php"
 
 # 网易云第三方接口：均无需鉴权，付费歌也能给出无损及以上；

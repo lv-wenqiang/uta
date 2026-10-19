@@ -341,8 +341,8 @@ uta config path      # show the config file path
 The config file lives at `~/.config/uta/config.toml` on Linux (the platform config directory elsewhere), or pass `--config <path>`.
 Third-party endpoint URLs are **only** read from the config file and are never compiled into the binary.
 
-- `[vkeys]` / `[tang]`: QQ Music third-party endpoints. vkeys is the primary one; tang is a rate-limited fallback when vkeys
-  can't provide lossless. Without them only the official endpoint is used (usually no lossless).
+- `[vkeys]` / `[haitang]` / `[tang]`: QQ Music third-party endpoints, tried in this order. vkeys is the primary one;
+  haitang (master, else lossless; 2–9 s per request) and tang (rate-limited) are fallbacks when vkeys can't provide lossless. Without them only the official endpoint is used (usually no lossless).
 - `[netease.tmetu]` / `[netease.chksz]` / `[netease.jfjt]` / `[netease.yutangxiaowu]` / `[netease.cocodownloader]` / `[netease.bugpk]`:
   NetEase third-party endpoints (no keys needed), tried in this order; an endpoint that is unreachable or blocked is skipped
   for a while (see "Endpoint circuit breakers"). Without them only the
@@ -358,7 +358,7 @@ Third-party endpoint URLs are **only** read from the config file and are never c
 | Aspect | Choice |
 |---|---|
 | Search | QQ official `musicu.fcg` `DoSearchForQQMusicMobile`; NetEase `cloudsearch/pc`; Migu `search_all.do` |
-| Download links | QQ: third-party (vkeys → tang) first, official `GetVkey` as fallback; NetEase: third-party (tmetu → chksz → jfjt → yutangxiaowu → cocodownloader → bugpk) first, official eapi as fallback; Migu: official H5 `listen-url` only (320k) |
+| Download links | QQ: third-party (vkeys → haitang → tang) first, official `GetVkey` as fallback; NetEase: third-party (tmetu → chksz → jfjt → yutangxiaowu → cocodownloader → bugpk) first, official eapi as fallback; Migu: official H5 `listen-url` only (320k) |
 | Concurrency | tokio; all results are resolved in parallel |
 | TLS | rustls (no OpenSSL, fully static musl builds) |
 | Tags | lofty |

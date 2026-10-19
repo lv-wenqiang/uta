@@ -24,6 +24,8 @@ use crate::config::QqConfig;
 pub const TANG_CONCURRENCY: usize = 2;
 /// tang 在熔断表里的键。
 pub const TANG_KEY: &str = "qq.tang";
+/// haitang 在熔断表里的键。
+pub const HAITANG_KEY: &str = "qq.haitang";
 
 /// 一次运行共享的上下文：HTTP 客户端、配置、QIMEI36。
 pub struct Session {
@@ -32,7 +34,7 @@ pub struct Session {
     qimei36: Mutex<Option<String>>,
     /// tang 限流：实测并发 8 会返回"请求过于频繁"，串行与并发 2 正常
     pub tang_permits: tokio::sync::Semaphore,
-    /// 第三方接口的熔断状态（tang 配额耗尽；跨运行缓存，见 `breaker`）
+    /// 第三方接口的熔断状态（tang 配额耗尽、haitang 连不上；跨运行缓存，见 `breaker`）
     pub breakers: std::sync::Arc<crate::breaker::Breakers>,
 }
 

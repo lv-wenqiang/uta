@@ -15,6 +15,9 @@ use crate::model::{Level, SourceKind};
 pub struct Config {
     /// QQ 第三方取链，例：`https://api.vkeys.cn/music/tencent/song/link`
     pub vkeys: EndpointConfig,
+    /// QQ 无损 / 母带备用源（MusicFree 社区插件里的海棠接口），
+    /// 例：`https://musicserver.haitangw.cc/v1/music/resolve-url`
+    pub haitang: EndpointConfig,
     /// QQ 无损备用源（Python 版 L2 接口），例：`https://tang.api.s01s.cn/music_open_api.php`
     pub tang: EndpointConfig,
     pub netease: NeteaseConfig,
@@ -168,10 +171,11 @@ impl NeteaseConfig {
     }
 }
 
-/// QQ 音乐用到的配置（配置文件里是顶层的 `[vkeys]`、`[tang]`）。
+/// QQ 音乐用到的配置（配置文件里是顶层的 `[vkeys]`、`[haitang]`、`[tang]`）。
 #[derive(Debug, Default, Clone)]
 pub struct QqConfig {
     pub vkeys: EndpointConfig,
+    pub haitang: EndpointConfig,
     pub tang: EndpointConfig,
 }
 
@@ -183,13 +187,17 @@ impl Config {
     pub fn qq(&self) -> QqConfig {
         QqConfig {
             vkeys: self.vkeys.clone(),
+            haitang: self.haitang.clone(),
             tang: self.tang.clone(),
         }
     }
 
     /// 是否配置了任何第三方取链接口。
     pub fn any_third_party(&self) -> bool {
-        self.vkeys.enabled() || self.tang.enabled() || self.netease.any_enabled()
+        self.vkeys.enabled()
+            || self.haitang.enabled()
+            || self.tang.enabled()
+            || self.netease.any_enabled()
     }
 
     pub fn parse(text: &str) -> Result<Config> {
@@ -287,13 +295,17 @@ mod tests {
             r#"
             [vkeys]
             url = "https://example.com/link"
+            [haitang]
+            url = "https://example.com/resolve-url"
             [tang]
             url = "https://example.com/tang"
             "#,
         )
         .unwrap();
         assert!(c.vkeys.enabled());
+        assert!(c.haitang.enabled());
         assert!(c.tang.enabled());
+        assert!(c.qq().haitang.enabled());
     }
 
     #[test]
@@ -379,7 +391,7 @@ mod tests {
     #[test]
     fn example_file_parses() {
         let c = Config::parse(include_str!("../config.example.toml")).unwrap();
-        assert!(c.vkeys.enabled() && c.tang.enabled());
+        assert!(c.vkeys.enabled() && c.haitang.enabled() && c.tang.enabled());
         let n = &c.netease;
         // 示例里每个网易云第三方接口都要有地址
         for p in crate::netease::third_party::PROVIDERS {

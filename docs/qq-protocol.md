@@ -16,7 +16,7 @@ search(keyword)
   └─ POST musicu.fcg  DoSearchForQQMusicMobile  → item_song[]
 for each song (并行):
   ├─ resolve_url: vkeys(14→9) → xcvts(4 档) → 官方 GetVkey(品质表)
-  │    （Rust 版：vkeys(14→8) → tang → 官方 GetVkey）
+  │    （Rust 版：vkeys(14→8) → haitang(jymaster → lossless) → tang → 官方 GetVkey）
   ├─ probe: HEAD（失败则 GET 8KB 嗅探）→ 格式 + 大小
   ├─ 过滤: 码率 < 320kbps 丢弃；--lossless 时非无损丢弃
   └─ lyric: GET fcg_query_lyric_new.fcg（base64）
@@ -193,7 +193,7 @@ Python 版 `GET https://api.xcvts.cn/api/music/qq?apiKey={key}&mid={mid}&type={q
   即大约每分钟 17 次左右。退避 1.5s/3s 等不过这个窗口，所以重试耗尽即熔断。
   熔断实测：只开 tang 解析 20 首，16 首拿到无损，触发限流后只告警一次，其余直接放弃，共 19s。
   Rust 版：全局最多 2 个并发请求；被限流时退避重试（1.5s、3s），仍失败则本次运行熔断不再请求。
-- Rust 版第三方接口顺序：vkeys → tang，拿到 SQ 及以上即停；否则继续问下一个，取档位最高的。
+- Rust 版第三方接口顺序：vkeys → haitang（§3.2e）→ tang，拿到 SQ 及以上即停；否则继续问下一个，取档位最高的。
   只开 tang 时（模拟 vkeys 失效）十一月的萧邦 10 首全部拿到全景声 / SQ。
 - 同一后端的 `api.nki.pw`（需 key）与 `api.hk0.cc` 响应格式相同但每次 11–13s，不接入。
 
@@ -202,6 +202,55 @@ Python 版 `GET https://api.xcvts.cn/api/music/qq?apiKey={key}&mid={mid}&type={q
 - `api.317ak.com`：网站在，接口带 Python 版两把 ckey 均返回 **403**（key 失效）。
 - `api.xingmian.bbroot.com`：接口 **404**，域名首页已无法连接。
 - L2 的 `api.chksz.com` 读超时（>20s）；`qqovo.top` 返回 403 `{"error": "请求无效，请刷新页面后重试"}`。
+
+### 3.2d musicdl L2~L4 复测（2026-10-19，musicdl dca2f09，测试曲晴天 0039MnYb0qxYhV）
+
+结论：没有可接入的新无损源，vkeys 仍是唯一可用的三方无损源。
+
+| 接口 | 结果 |
+|---|---|
+| tang / nki / hk0.cc（同一后端） | 200，但所有 `song_play_url_*` 为空 |
+| `api.chksz.com/api/qq_music` | 连接超时（>20s） |
+| `qqovo.top` | 需 bootstrap 取 `apiSignKey` 再 HMAC 签名（动态密钥），不接 |
+| `api.xunhuisi.store/API/QQMusic/Song.php` | 无 key。默认返回 M4A 320k 官方直链；带 `br=flac`（或 `quality=flac`/`hires`/`master`）时返回 "SQ无损FLAC(QMC2加密)"，`music_url` 是它自己的 `?action=decrypt&token=` 代解链接，实测两首均 32s 后 **554**、0 字节 |
+| `music.lzmhhh.com/api/music/url`（POST） | 无 key，只给 MP3 320k（M800） |
+| `cyapi.top`（需 key） | 只给 MP3 320k（M800） |
+| `apii.xianyuw.cn`（需 key） | `url` 为空 |
+| `api.yutangxiaowu.cn/api/v1/qqmusic/music` | `url: null`（只有歌词与元数据） |
+| `lpz.chatc.vip` | 404 |
+| `meting.mikus.ink` | 522（源站超时） |
+| `lxmusicapi.onrender.com` | 503 "service has been suspended" |
+
+### 3.2e MusicFree 社区插件里的 QQ 取链接口（2026-10-19 实测）
+
+MusicFree 本体不带音源：插件是 JS，`getMediaSource(musicItem, quality)` 返回 `{url, headers}`，App 只负责缓存与播放。
+官方插件仓库已无 QQ / 网易；社区插件（hebijunge/musicfree-plugins、qwerwhr/musicfree-plugins 等）里的 QQ 取链大多就是本节和 §3.2d 的这些第三方接口。
+
+**海棠 `musicserver.haitangw.cc`（可用，无 key，无签名）**
+
+`POST https://musicserver.haitangw.cc/v1/music/resolve-url`，`Content-Type: application/json`，
+body `{"source":"tx","rid":"{mid}","level":"<档位>"}` → HTTP 201，`{"code":0,"data":{"url":"https://isure.stream.qqmusic.qq.com/...&form=cenguigui_api"}}`
+
+| level | 返回 |
+|---|---|
+| `jymaster` | AI00 FLAC（臻品母带，150–210MB）；无母带时自动降为 F000 |
+| `lossless` | F000 FLAC（SQ） |
+| `hires` | RS01 FLAC，但 CDN **404**（假支持，不用） |
+| `exhigh` / `standard` | M800 / M500 MP3 |
+| `master` / `atmos` | 降为 C400 m4a（不用） |
+
+- 10 首热门歌 `lossless` 全部拿到完整 FLAC（Range 0-3 为 `fLaC`，大小与时长吻合）；`jymaster` 10 首中 6 首为 AI00。
+- 单次 2–9s（慢，需要单独放宽超时或接受 15s 总超时）；并发 10 无限流。
+- 偶尔（晴天连请约 1/6）返回酷我 CDN 链接 `car-er.kuwo.cn/.../trackmedia/F000000bYDlc2XxKLs.flac`：media mid 与 QQ 不同，
+  但晴天那次与 QQ 的 F000 字节数、时长完全一致（同一文件）。无法逐首核对，Rust 版只收 `*.qqmusic.qq.com` 的链接，回落时当作该档没拿到。
+- 并发 8 时偶发 503（集中请求后的短时过载），`net::send` 重试即可恢复；不需要像 tang 那样限并发。
+- Rust 版接入（vkeys 之后、tang 之前）：先要 `jymaster`，档位按返回文件名前缀查官方品质表；不是无损就再要 `lossless`。
+  重试后仍超时或连不上时熔断 10 分钟（`qq.haitang`）。实测只开 haitang：十一月的萧邦 10 首 9 首母带、1 首 SQ，共 14s。
+- 上游是 cenguigui（链接里的 `guid=cenguigui`）；`http://103.79.184.97/api/music/url`（需 key）返回同一上游的链接，不接。
+
+**其余（不可用）**：`api.guazi.fun/lx`（插件内置共享 key 返回 403 "Key 无效或已被删除"）；
+`220.167.101.253:6001`（洛雪自定义源格式）返回 502；`api.vsaa.cn` 404；`88.lxmusic.中国` 需要 SHA256 签名 + 脚本 MD5（动态密钥）；
+`mcp.nianxinxz.com`、`a.aa.cab/?type=tx` 已下线（插件注释记录）。
 
 ### 3.3 官方 GetVkey（兜底；有登录凭据时是唯一路径）
 

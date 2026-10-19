@@ -1,4 +1,4 @@
-//! 取下载直链：第三方接口（vkeys → tang）优先，官方 GetVkey 兜底。
+//! 取下载直链：第三方接口（vkeys → haitang → tang）优先，官方 GetVkey 兜底。
 
 use std::time::Duration;
 
@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use tracing::{debug, warn};
 
 use super::api::random_guid;
-use super::{Session, TANG_KEY};
+use super::{HAITANG_KEY, Session, TANG_KEY};
 use crate::model::{Level, ProviderCheck, ResolveOptions, Resolved, Song, check_provider};
 use crate::probe::{ProbeResult, accept};
 
@@ -49,6 +49,7 @@ const SUFFICIENT_EXTS: &[&str] = &["flac", "ogg"];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Source {
     Vkeys,
+    Haitang,
     Tang,
     Official,
 }
@@ -57,6 +58,7 @@ impl Source {
     fn name(self) -> &'static str {
         match self {
             Source::Vkeys => "vkeys",
+            Source::Haitang => "haitang",
             Source::Tang => "tang",
             Source::Official => "官方",
         }
@@ -113,6 +115,87 @@ async fn via_vkeys(session: &Session, song: &Song, max_level: Level) -> Option<R
             return Some(resolved(Source::Vkeys, label, level, p));
         }
         debug!(mid = %song.id, q, "vkeys 链接无效");
+    }
+    None
+}
+
+/// haitang 请求的 level（从高到低）。jymaster 没有母带时服务端自动降为 F000 无损；
+/// 其余 level 不用：hires 给的 RS01 链接 CDN 404，master / atmos 被降成 C400 m4a。
+const HAITANG_LEVELS: &[(&str, Level)] = &[("jymaster", Level::Master), ("lossless", Level::Sq)];
+
+/// 按链接的文件名前缀（AI00 / F000 / M800…）在官方品质表里查 (说明, 档位)。
+pub fn official_quality_of(url: &str) -> Option<(&'static str, Level)> {
+    let path = url.split('?').next()?;
+    let name = path.rsplit('/').next()?;
+    OFFICIAL_QUALITIES
+        .iter()
+        .find(|(prefix, ext, ..)| name.starts_with(prefix) && name.ends_with(ext))
+        .map(|&(_, _, label, level)| (label, level))
+}
+
+/// 从 haitang 响应取链接：`{"code": 0, "data": {"url": "https://isure.stream.qqmusic.qq.com/..."}}`。
+///
+/// 只收 QQ 官方 CDN 的链接：偶尔（约 1/6）会回落成酷我 CDN、media mid 不同的链接，
+/// 实测晴天那次与原曲是同一文件，但无法逐首核对，宁可当作该档没拿到。
+pub fn haitang_url(v: &Value) -> Option<&str> {
+    if v.get("code").and_then(Value::as_i64) != Some(0) {
+        return None;
+    }
+    v.pointer("/data/url")
+        .and_then(Value::as_str)
+        .filter(|u| u.starts_with("http") && crate::net::host_in(u, &["qqmusic.qq.com"]))
+}
+
+/// haitang：先要 jymaster，拿不到无损再要 lossless。档位按返回链接的文件名判断（服务端会自动降档）。
+async fn via_haitang(session: &Session, song: &Song, max_level: Level) -> Option<Resolved> {
+    let url = session.config.haitang.url.trim();
+    let levels: Vec<_> = HAITANG_LEVELS.iter().filter(|l| l.1 <= max_level).collect();
+    for (i, &&(param, _)) in levels.iter().enumerate() {
+        if session.breakers.reason(HAITANG_KEY).is_some() {
+            return None;
+        }
+        let body = json!({"source": "tx", "rid": song.id, "level": param});
+        let v: Value = match crate::net::send(session.client.post(url).json(&body)).await {
+            Ok(r) => match r.json().await {
+                Ok(v) => v,
+                Err(e) => {
+                    debug!(mid = %song.id, param, "haitang 响应不是 JSON: {e}");
+                    continue;
+                }
+            },
+            Err(e) => {
+                debug!(mid = %song.id, param, "haitang 请求失败: {e}");
+                // 重试后仍超时 / 连不上：多半整体不可用，别让后面每首歌再等一轮
+                if (e.is_timeout() || e.is_connect())
+                    && session.breakers.trip(
+                        HAITANG_KEY,
+                        "重试后仍超时或连不上",
+                        crate::breaker::TTL_UNREACHABLE,
+                    )
+                {
+                    warn!("haitang 重试后仍超时或连不上，10 分钟内不再使用");
+                }
+                return None;
+            }
+        };
+        let Some(link) = haitang_url(&v) else {
+            debug!(mid = %song.id, param, "haitang 该档无 url");
+            continue;
+        };
+        let Some((label, level)) = official_quality_of(link) else {
+            debug!(mid = %song.id, param, link, "haitang 返回了未知的文件格式");
+            continue;
+        };
+        // 还有下一档可要时，有损结果先不收
+        let last = i + 1 == levels.len();
+        if level > max_level || (level < Level::Sq && !last) {
+            debug!(mid = %song.id, param, label, "haitang 档位不符，换下一档");
+            continue;
+        }
+        if let Some(p) = accept(&session.client, song, link, true).await {
+            return Some(resolved(Source::Haitang, label, level, p));
+        }
+        debug!(mid = %song.id, param, "haitang 链接无效");
     }
     None
 }
@@ -200,11 +283,11 @@ async fn via_tang(session: &Session, song: &Song, max_level: Level) -> Option<Re
     None
 }
 
-/// 第三方接口：vkeys → tang。拿到 SQ 及以上即停；否则继续问下一个，取档位最高的。
+/// 第三方接口：vkeys → haitang → tang。拿到 SQ 及以上即停；否则继续问下一个，取档位最高的。
 async fn via_l1(session: &Session, song: &Song, max_level: Level) -> Option<Resolved> {
     let cfg = &session.config;
     let mut best: Option<Resolved> = None;
-    for source in [Source::Vkeys, Source::Tang] {
+    for source in [Source::Vkeys, Source::Haitang, Source::Tang] {
         if best
             .as_ref()
             .is_some_and(|b| b.level >= Level::Sq.min(max_level))
@@ -213,6 +296,7 @@ async fn via_l1(session: &Session, song: &Song, max_level: Level) -> Option<Reso
         }
         let r = match source {
             Source::Vkeys if cfg.vkeys.enabled() => via_vkeys(session, song, max_level).await,
+            Source::Haitang if cfg.haitang.enabled() => via_haitang(session, song, max_level).await,
             Source::Tang if cfg.tang.enabled() => via_tang(session, song, max_level).await,
             _ => None,
         };
@@ -299,18 +383,26 @@ async fn via_official(session: &Session, song: &Song, max_level: Level) -> Optio
 pub async fn check(session: &Session, paid: &Song, free: &Song) -> Vec<ProviderCheck> {
     let max = Level::Master;
     let cfg = &session.config;
-    let (vkeys, tang, official) = tokio::join!(
+    let (vkeys, haitang, tang, official) = tokio::join!(
         check_provider("vkeys", cfg.vkeys.enabled(), via_vkeys(session, paid, max)),
+        check_provider(
+            "haitang",
+            cfg.haitang.enabled(),
+            via_haitang(session, paid, max)
+        ),
         check_provider("tang", cfg.tang.enabled(), via_tang(session, paid, max)),
         check_provider("官方", true, via_official(session, free, max)),
     );
+    if haitang.result.is_some() {
+        session.breakers.clear(HAITANG_KEY);
+    }
     let mut tang = tang;
     if tang.result.is_some() {
         session.breakers.clear(TANG_KEY);
     } else if session.breakers.reason(TANG_KEY).is_some() {
         tang.note = Some("请求过于频繁（约 1 分钟后恢复）".into());
     }
-    vec![vkeys, tang, official]
+    vec![vkeys, haitang, tang, official]
 }
 
 /// 解析一首歌的下载直链。`lossless_only` 时 L1 拿不到无损就直接放弃。
@@ -385,6 +477,38 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn haitang_reply() {
+        // 实测响应（2026-10-19，晴天 jymaster）
+        let v = json!({"code": 0, "message": "ok", "data": {"url":
+            "https://isure.stream.qqmusic.qq.com/AI00001diEF43yBtZk.flac?guid=cenguigui&vkey=1&uin=2"}});
+        let url = haitang_url(&v).unwrap();
+        assert_eq!(official_quality_of(url), Some(("臻品母带", Level::Master)));
+        assert!(haitang_url(&json!({"code": 0, "data": {"url": ""}})).is_none());
+        assert!(
+            haitang_url(&json!({"code": 500, "data": {"url": "https://x/F000a.flac"}})).is_none()
+        );
+        assert!(haitang_url(&json!({"code": 0, "data": null})).is_none());
+        // 回落到酷我 CDN 的链接不收（实测 2026-10-19）
+        let kuwo = json!({"code": 0, "data": {"url": "https://car-er.kuwo.cn/x/6ad5b465/resource/30106/trackmedia/F000000bYDlc2XxKLs.flac?bitrate$2000"}});
+        assert!(haitang_url(&kuwo).is_none());
+        // 服务端降档后的文件名
+        let q = |u| official_quality_of(u).map(|q| q.1);
+        assert_eq!(
+            q("https://h/F000003Qui1q2u1Zho.flac?vkey=1"),
+            Some(Level::Sq)
+        );
+        assert_eq!(
+            q("https://h/M800003Qui1q2u1Zho.mp3?vkey=1"),
+            Some(Level::Hq)
+        );
+        assert_eq!(q("https://h/C400003Qui1q2u1Zho.m4a"), Some(Level::Std));
+        // 不在品质表里的格式（如 RS01）
+        assert_eq!(q("https://h/RS01003Qui1q2u1Zho.flac?vkey=1"), None);
+        // 目录名里的前缀不能误判
+        assert_eq!(q("https://h/AI00/x.mp3"), None);
     }
 
     #[test]
