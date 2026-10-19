@@ -10,6 +10,7 @@ mod dupes;
 mod lrc;
 mod m3u;
 mod merge;
+mod migu;
 mod model;
 mod naming;
 mod net;
@@ -78,7 +79,18 @@ async fn run(cli: Cli) -> Result<bool> {
     }
     let config = Config::load(cli.config.as_deref())?;
     let resolves = !matches!(cli.command, Command::Tag { .. });
-    if resolves && !config.any_third_party() {
+    // 只搜咪咕时不提示：咪咕不接第三方，本来就只有 320k
+    let cmd_sources = match &cli.command {
+        Command::Search { common, .. } => Some(&common.source),
+        Command::Doctor { source } => Some(source),
+        _ => None,
+    };
+    let migu_only = cmd_sources.is_some_and(|s| {
+        cli::source_list(s, &config.defaults)
+            .iter()
+            .all(|&k| k == model::SourceKind::Migu)
+    });
+    if resolves && !migu_only && !config.any_third_party() {
         eprintln!(
             "提示：未配置第三方接口（见 config.example.toml），只能使用官方接口，通常拿不到无损。"
         );

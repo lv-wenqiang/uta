@@ -34,12 +34,14 @@ impl std::fmt::Display for Entry {
     }
 }
 
-/// 是否像歌曲 id：纯数字（QQ songid / 网易 id），或 14 位字母数字（QQ songmid）。
+/// 是否像歌曲 id：纯数字（QQ songid / 网易 id），14 位字母数字（QQ songmid），
+/// 或「数字_数字」（咪咕 contentId_copyrightId）。
 /// 不用更宽的规则，免得把 `Yesterday` 这类英文歌名当成 mid。
 fn looks_like_id(s: &str) -> bool {
-    let digits = !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit());
+    let num = |s: &str| !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit());
     let mid = s.len() == 14 && s.bytes().all(|b| b.is_ascii_alphanumeric());
-    digits || mid
+    let migu = s.split_once('_').is_some_and(|(a, b)| num(a) && num(b));
+    num(s) || mid || migu
 }
 
 /// 解析一项；空行与 `#` 注释返回 None。
@@ -100,6 +102,11 @@ mod tests {
             assert_eq!(parse_entry(s), Some(Entry::Ref(s.into())), "{s}");
         }
         assert_eq!(parse_entry("  97773  "), Some(Entry::Ref("97773".into())));
+        assert_eq!(
+            parse_entry("600902000006889222_60054701958"),
+            Some(Entry::Ref("600902000006889222_60054701958".into()))
+        );
+        assert_eq!(parse_entry("1_晴天"), q("1_晴天", None));
     }
 
     #[test]

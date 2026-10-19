@@ -30,6 +30,7 @@ pub fn parse_line(line: &str) -> Option<Key> {
     let kind = match kind {
         "qq" => SourceKind::Qq,
         "netease" | "163" => SourceKind::Netease,
+        "migu" => SourceKind::Migu,
         _ => return None,
     };
     let id = id.trim();
@@ -108,6 +109,10 @@ mod tests {
             Some((SourceKind::Netease, "1481929839".into()))
         );
         assert_eq!(parse_line("163 1"), Some((SourceKind::Netease, "1".into())));
+        assert_eq!(
+            parse_line("migu 600902000006889222_60054701958"),
+            Some((SourceKind::Migu, "600902000006889222_60054701958".into()))
+        );
         for bad in ["", "# qq x", "qq", "kugou 1", "qq a b"] {
             assert_eq!(parse_line(bad), None, "{bad}");
         }

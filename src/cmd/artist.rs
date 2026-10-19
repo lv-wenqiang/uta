@@ -100,11 +100,13 @@ pub async fn artist(sources: &Sources, a: ArtistArgs<'_>, settings: &Settings) -
     let kind = a
         .query
         .map_or(settings.source(), |q| settings.source_for(q));
+    source::ensure_full_featured(kind)?;
     let (singer_mid, singer_name) = match (a.mid, a.query) {
         (Some(m), _) => (
             source::parse_singer(kind, m).with_context(|| match kind {
                 SourceKind::Qq => format!("--mid 需要 14 位 singermid，收到：{m}"),
                 SourceKind::Netease => format!("--mid 需要网易云数字歌手 id，收到：{m}"),
+                SourceKind::Migu => unreachable!("已由 ensure_full_featured 拦下"),
             })?,
             None,
         ),

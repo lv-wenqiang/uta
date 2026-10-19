@@ -76,7 +76,8 @@ uta playlist <playlist> --archive ~/.local/share/uta/archive.txt   # skip songs 
 ### Sources
 
 ```bash
-uta search "田馥甄" -s netease        # NetEase Cloud Music (-s qq|netease, "163" is an alias for netease; default qq)
+uta search "田馥甄" -s netease        # NetEase Cloud Music (-s qq|netease|migu, "163" is an alias for netease; default qq)
+uta search "十一月的萧邦" -s migu      # Migu Music: search and download only, MP3 320k at most
 uta get 'https://music.163.com/#/song?id=1481929839' <QQ link>   # links are recognized automatically and can be mixed
 uta search "田馥甄" -s qq,163         # merged search: -n results from each source, interleaved;
                                      # the same song found on both is kept once, in the better quality (--no-merge lists all)
@@ -85,6 +86,10 @@ uta doctor [-s qq,163]               # check search, lyrics and every download e
 
 `-s` works for `search`, `get`, `album`, `artist`, `playlist`, `chart` and `user`; only `search` accepts multiple sources
 (`tag` and `doctor` also take several, tried in order).
+
+**Migu** (`-s migu`) supports `search` and `get` only (song ids from search results look like `600902000006889222_60054701958`;
+`get "歌名 - 歌手"` works too). It uses the official H5 endpoint without login, which tops out at MP3 320k: `--lossless` drops
+every Migu result, and Migu takes no part in cross-source fallback.
 
 **Cross-source fallback**: when a track can't be resolved on its own source (e.g. a greyed-out song in a QQ album),
 uta searches the other source for the same song (same title and first artist, duration within 5s) and downloads that audio,
@@ -123,7 +128,7 @@ Shared by `search`, `get`, `playlist`, `album`, `artist`, `chart` and `user`. Wh
 
 | Option | Default | Description |
 |---|---|---|
-| `-s, --source <SOURCE>` | `qq` | Source: `qq` \| `netease` (or `163`). Pasted links pick their source automatically; only `search` accepts several (`-s qq,163`) |
+| `-s, --source <SOURCE>` | `qq` | Source: `qq` \| `netease` (or `163`) \| `migu` (search / get only). Pasted links pick their source automatically; only `search` accepts several (`-s qq,163`) |
 | `--lossless` | off | Keep lossless results only; tracks without a lossless link are dropped |
 | `--no-fallback` | off | Don't look for the same song on another source when this source has no link |
 | `-q, --max-quality <LEVEL>` | `master` | Highest quality tier, low to high: `std` (≤192k), `hq` (320k), `sq` (16-bit FLAC), `hires` (24-bit FLAC), `atmos`, `master` (often 150–200MB per track) |
@@ -352,14 +357,14 @@ Third-party endpoint URLs are **only** read from the config file and are never c
 
 | Aspect | Choice |
 |---|---|
-| Search | QQ official `musicu.fcg` `DoSearchForQQMusicMobile`; NetEase `cloudsearch/pc` |
-| Download links | QQ: third-party (vkeys → tang) first, official `GetVkey` as fallback; NetEase: third-party (tmetu → chksz → jfjt → yutangxiaowu → cocodownloader → bugpk) first, official eapi as fallback |
+| Search | QQ official `musicu.fcg` `DoSearchForQQMusicMobile`; NetEase `cloudsearch/pc`; Migu `search_all.do` |
+| Download links | QQ: third-party (vkeys → tang) first, official `GetVkey` as fallback; NetEase: third-party (tmetu → chksz → jfjt → yutangxiaowu → cocodownloader → bugpk) first, official eapi as fallback; Migu: official H5 `listen-url` only (320k) |
 | Concurrency | tokio; all results are resolved in parallel |
 | TLS | rustls (no OpenSSL, fully static musl builds) |
 | Tags | lofty |
 | Interaction | inquire |
 
-Protocol notes (in Chinese): [`docs/qq-protocol.md`](https://docs.rs/crate/uta/latest/source/docs/qq-protocol.md), [`docs/netease-protocol.md`](https://docs.rs/crate/uta/latest/source/docs/netease-protocol.md).
+Protocol notes (in Chinese): [`docs/qq-protocol.md`](https://docs.rs/crate/uta/latest/source/docs/qq-protocol.md), [`docs/netease-protocol.md`](https://docs.rs/crate/uta/latest/source/docs/netease-protocol.md), [`docs/migu-protocol.md`](https://docs.rs/crate/uta/latest/source/docs/migu-protocol.md).
 The full config template: [`config.example.toml`](https://docs.rs/crate/uta/latest/source/config.example.toml).
 
 ## Building

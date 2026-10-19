@@ -53,10 +53,12 @@ pub async fn album(
     settings: &Settings,
 ) -> Result<bool> {
     let kind = query.map_or(settings.source(), |q| settings.source_for(q));
+    source::ensure_full_featured(kind)?;
     let key = match (mid, query) {
         (Some(m), _) => source::parse_album(kind, m).with_context(|| match kind {
             SourceKind::Qq => format!("--mid 需要 14 位 albummid 或数字 albumID，收到：{m}"),
             SourceKind::Netease => format!("--mid 需要网易云数字专辑 id，收到：{m}"),
+            SourceKind::Migu => unreachable!("已由 ensure_full_featured 拦下"),
         })?,
         (None, Some(q)) => match source::parse_album(kind, q).filter(|_| q.contains("://")) {
             Some(k) => k,

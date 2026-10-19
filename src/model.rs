@@ -17,16 +17,24 @@ pub enum SourceKind {
     #[value(alias = "163")]
     #[serde(alias = "163")]
     Netease,
+    /// 咪咕音乐（只支持搜索下载，最高 MP3 320k）
+    Migu,
 }
 
 impl SourceKind {
-    pub const ALL: [SourceKind; 2] = [SourceKind::Qq, SourceKind::Netease];
+    pub const ALL: [SourceKind; 3] = [SourceKind::Qq, SourceKind::Netease, SourceKind::Migu];
+
+    /// 是否参与跨音源补链（作为被补方或补链来源）。咪咕不做兜底。
+    pub fn fallback_enabled(self) -> bool {
+        self != SourceKind::Migu
+    }
 
     /// 表格里显示的简称。
     pub fn label(self) -> &'static str {
         match self {
             SourceKind::Qq => "QQ",
             SourceKind::Netease => "网易",
+            SourceKind::Migu => "咪咕",
         }
     }
 }
@@ -36,6 +44,7 @@ impl std::fmt::Display for SourceKind {
         f.write_str(match self {
             SourceKind::Qq => "qq",
             SourceKind::Netease => "netease",
+            SourceKind::Migu => "migu",
         })
     }
 }
@@ -54,7 +63,7 @@ pub struct Track {
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Song {
     pub source: SourceKind,
-    /// 音源内的歌曲标识：QQ 为 songmid，网易为数字 id
+    /// 音源内的歌曲标识：QQ 为 songmid，网易为数字 id，咪咕为 `contentId_copyrightId`
     pub id: String,
     pub title: String,
     pub singers: Vec<String>,

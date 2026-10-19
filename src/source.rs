@@ -1,4 +1,5 @@
-//! 按音源分发：搜索、取直链、歌词、单曲、歌单、专辑、歌手。各音源的具体协议在各自模块（`qq/`、`netease/`）中。
+//! 按音源分发：搜索、取直链、歌词、单曲、歌单、专辑、歌手。各音源的具体协议在各自模块（`qq/`、`netease/`、`migu/`）中。
+//! 咪咕只支持搜索、单曲 id、取链和歌词，其他入口返回错误。
 //!
 //! 用枚举分发而不是 trait object：音源数量少且固定，async fn 不需要 `async-trait`。
 
@@ -10,7 +11,7 @@ use crate::model::{
     Album, AlbumHit, AlbumOrder, ArtistAlbum, Chart, Playlist, ResolveOptions, Resolved, SingerHit,
     Song, SourceKind, UserPlaylists,
 };
-use crate::{netease, qq};
+use crate::{migu, netease, qq};
 
 /// 一次运行共享的全部音源上下文。
 pub struct Sources {
@@ -18,6 +19,7 @@ pub struct Sources {
     pub client: reqwest::Client,
     pub qq: qq::Session,
     pub netease: netease::Session,
+    pub migu: migu::Session,
     /// 下载客户端也用这个代理设置
     pub proxy: crate::net::ProxySetting,
 }
@@ -34,7 +36,7 @@ impl AlbumKey {
     pub fn from_id(kind: SourceKind, id: &str) -> AlbumKey {
         match kind {
             SourceKind::Qq => AlbumKey::Qq(qq::album::AlbumRef::Mid(id.to_string())),
-            SourceKind::Netease => AlbumKey::Netease(id.to_string()),
+            SourceKind::Netease | SourceKind::Migu => AlbumKey::Netease(id.to_string()),
         }
     }
 }
@@ -50,6 +52,22 @@ fn fallback_queries(song: &Song) -> Vec<(String, usize)> {
         queries.push((format!("{base} {}", song.album), 15));
     }
     queries
+}
+
+/// 只做搜索下载的音源用在其他入口时的错误。
+fn only_search(kind: SourceKind) -> anyhow::Error {
+    anyhow::anyhow!(
+        "{} 只支持搜索下载（uta search / uta get -s {kind}）",
+        kind.label()
+    )
+}
+
+/// 歌单 / 专辑 / 歌手等入口：只做搜索下载的音源（咪咕）直接报错。
+pub fn ensure_full_featured(kind: SourceKind) -> Result<()> {
+    match kind {
+        SourceKind::Migu => Err(only_search(kind)),
+        SourceKind::Qq | SourceKind::Netease => Ok(()),
+    }
 }
 
 /// 链接属于哪个音源；不是已知音源的链接返回 None。
@@ -75,6 +93,7 @@ pub fn parse_album(kind: SourceKind, input: &str) -> Option<AlbumKey> {
         SourceKind::Netease => netease::parse_link(input, "album")
             .or_else(|| netease::parse_id_arg(input))
             .map(AlbumKey::Netease),
+        SourceKind::Migu => None,
     }
 }
 
@@ -87,6 +106,7 @@ pub fn parse_singer(kind: SourceKind, input: &str) -> Option<String> {
         SourceKind::Netease => {
             netease::parse_link(input, "artist").or_else(|| netease::parse_id_arg(input))
         }
+        SourceKind::Migu => None,
     }
 }
 
@@ -102,6 +122,7 @@ impl Sources {
             qq: qq::Session::new(client.clone(), config.qq()).with_breakers(breakers.clone()),
             netease: netease::Session::new(client.clone(), config.netease.clone())
                 .with_breakers(breakers),
+            migu: migu::Session::new(client.clone()),
             client,
         }
     }
@@ -119,6 +140,7 @@ impl Sources {
             SourceKind::Netease => {
                 netease::search::search(&self.netease, keyword, offset, limit).await
             }
+            SourceKind::Migu => migu::search::search(&self.migu, keyword, offset, limit).await,
         }
     }
 
@@ -127,6 +149,7 @@ impl Sources {
         match song.source {
             SourceKind::Qq => qq::resolve::resolve(&self.qq, song, opts).await,
             SourceKind::Netease => netease::resolve::resolve(&self.netease, song, opts).await,
+            SourceKind::Migu => migu::resolve::resolve(&self.migu, song, opts).await,
         }
     }
 
@@ -136,9 +159,16 @@ impl Sources {
     /// 实测单字歌名（如《田》）只搜歌名 + 歌手时被淹没，加上专辑名后排第 8。
     /// 用与合并搜索相同的判定（歌名、第一歌手一致，时长相差 ≤5s），避免补成别的版本；
     /// 每次搜索最多试前 2 个匹配。返回的链接带 `fallback` 标记，歌曲信息仍用原来的。
+    /// 咪咕不参与（既不被补，也不做补链来源）。
     pub async fn resolve_fallback(&self, song: &Song, opts: ResolveOptions) -> Option<Resolved> {
+        if !song.source.fallback_enabled() {
+            return None;
+        }
         let queries = fallback_queries(song);
-        for kind in SourceKind::ALL.into_iter().filter(|&k| k != song.source) {
+        for kind in SourceKind::ALL
+            .into_iter()
+            .filter(|&k| k != song.source && k.fallback_enabled())
+        {
             for (query, limit) in &queries {
                 let hits = match self.search(kind, query, 0, *limit).await {
                     Ok(h) => h,
@@ -175,10 +205,11 @@ impl Sources {
         match song.source {
             SourceKind::Qq => qq::lyric::fetch(&self.qq, &song.id).await,
             SourceKind::Netease => netease::lyric::lyric(&self.netease, &song.id).await,
+            SourceKind::Migu => migu::lyric::lyric(&self.migu, &song.id).await,
         }
     }
 
-    /// 单曲：id 或链接（含短链）。
+    /// 单曲：id 或链接（含短链）；咪咕只认搜索结果里的 id（`contentId_copyrightId`）。
     pub async fn song(&self, kind: SourceKind, input: &str) -> Result<Song> {
         match kind {
             SourceKind::Qq => {
@@ -189,6 +220,7 @@ impl Sources {
                 let id = netease::resolve_id(&self.netease, input, "song").await?;
                 netease::search::song_detail(&self.netease, &id).await
             }
+            SourceKind::Migu => migu::search::song_detail(&self.migu, input.trim()).await,
         }
     }
 
@@ -203,6 +235,7 @@ impl Sources {
                 let id = netease::resolve_id(&self.netease, input, "playlist").await?;
                 netease::playlist::playlist(&self.netease, &id).await
             }
+            SourceKind::Migu => Err(only_search(kind)),
         }
     }
 
@@ -211,6 +244,7 @@ impl Sources {
         match kind {
             SourceKind::Qq => qq::toplist::list(&self.qq).await,
             SourceKind::Netease => netease::toplist::toplist(&self.netease).await,
+            SourceKind::Migu => Err(only_search(kind)),
         }
     }
 
@@ -219,6 +253,7 @@ impl Sources {
         match kind {
             SourceKind::Qq => qq::toplist::songs(&self.qq, id).await,
             SourceKind::Netease => netease::playlist::playlist(&self.netease, id).await,
+            SourceKind::Migu => Err(only_search(kind)),
         }
     }
 
@@ -233,6 +268,7 @@ impl Sources {
             SourceKind::Netease => {
                 netease::album::search_albums(&self.netease, keyword, limit).await
             }
+            SourceKind::Migu => Err(only_search(kind)),
         }
     }
 
@@ -254,6 +290,7 @@ impl Sources {
             SourceKind::Netease => {
                 netease::artist::search_singers(&self.netease, keyword, limit).await
             }
+            SourceKind::Migu => Err(only_search(kind)),
         }
     }
 
@@ -268,6 +305,7 @@ impl Sources {
             SourceKind::Netease => netease::artist::artist_albums(&self.netease, id, order)
                 .await
                 .context("获取网易云歌手专辑失败"),
+            SourceKind::Migu => Err(only_search(kind)),
         }
     }
     /// 歌手热门歌曲前 `limit` 首（网易云接口最多 50 首）。
@@ -284,6 +322,7 @@ impl Sources {
                 songs.truncate(limit);
                 Ok(songs)
             }
+            SourceKind::Migu => Err(only_search(kind)),
         }
     }
 
@@ -298,6 +337,7 @@ impl Sources {
                 let uid = netease::resolve_id(&self.netease, input, "user").await?;
                 netease::user::user_playlists(&self.netease, &uid).await
             }
+            SourceKind::Migu => Err(only_search(kind)),
         }
     }
 }

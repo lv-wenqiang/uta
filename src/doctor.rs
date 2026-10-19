@@ -9,7 +9,7 @@ use comfy_table::{ContentArrangement, Table, presets::UTF8_FULL_CONDENSED};
 
 use crate::model::{ProviderCheck, Song, SourceKind};
 use crate::source::Sources;
-use crate::{netease, qq};
+use crate::{migu, netease, qq};
 
 /// 测试用的歌：第三方用付费歌，官方用免费歌（免登录拿不到付费歌）。
 struct Fixture {
@@ -40,6 +40,20 @@ fn fixture(kind: SourceKind) -> Fixture {
             paid: song(kind, "1481929839", "无人知晓", 288),
             free: song(kind, "1498983530", "刻在我心底的名字 (Live)", 314),
         },
+        // 咪咕只有官方接口，付费 / 免费歌用同一首
+        SourceKind::Migu => {
+            let s = song(
+                kind,
+                "600902000006889222_60054701958",
+                "一路向北 (电影《头文字Ｄ》插曲)",
+                296,
+            );
+            Fixture {
+                keyword: "十一月的萧邦",
+                paid: s.clone(),
+                free: s,
+            }
+        }
     }
 }
 
@@ -90,8 +104,11 @@ enum Health {
 fn health(search_ok: bool, checks: &[ProviderCheck]) -> Health {
     let third = checks.iter().any(|c| c.via != "官方" && c.result.is_some());
     let official = checks.iter().any(|c| c.via == "官方" && c.result.is_some());
+    // 没有第三方接口的音源（咪咕）：官方可用即可用
+    let has_third = checks.iter().any(|c| c.via != "官方");
     match (search_ok, third, official) {
         (true, true, _) => Health::Ok,
+        (true, false, true) if !has_third => Health::Ok,
         (true, false, true) => Health::OfficialOnly,
         _ => Health::Down,
     }
@@ -116,6 +133,7 @@ async fn check_source(sources: &Sources, kind: SourceKind) -> (Vec<Row>, Health)
             SourceKind::Netease => {
                 netease::resolve::check(&sources.netease, &f.paid, &f.free).await
             }
+            SourceKind::Migu => migu::resolve::check(&sources.migu, &f.free).await,
         }
     };
     let ((search, st), (lyric, lt), checks) = tokio::join!(search, lyric, providers);
@@ -242,6 +260,8 @@ mod tests {
             Health::Down
         );
         assert_eq!(health(false, &[pc("vkeys", true)]), Health::Down);
+        assert_eq!(health(true, &[pc("官方", true)]), Health::Ok);
+        assert_eq!(health(true, &[pc("官方", false)]), Health::Down);
     }
 
     #[test]

@@ -1,14 +1,14 @@
 # uta — 给 Claude 的项目说明
 
 用 Rust 把 musicdl 的 QQ 音乐 / 网易云音乐搜索下载链路移植成单个静态可执行文件 `uta`。
-多音源结构：与音源无关的类型在 `model.rs`，`source.rs` 按 `SourceKind` 分发；各音源协议在自己的模块（`src/qq/`、`src/netease/`）。
+多音源结构：与音源无关的类型在 `model.rs`，`source.rs` 按 `SourceKind` 分发；各音源协议在自己的模块（`src/qq/`、`src/netease/`、`src/migu/`）。
 新音源：加一个模块 + `SourceKind` 变体 + `Sources` 各方法的分支，下载 / 标签 / 表格 / 交互全部复用。
 用户界面语言：中文（命令行输出、文档、回复都用中文）。
 
 ## 必读
 
 - `README.md` — 目标功能与范围
-- `docs/qq-protocol.md`、`docs/netease-protocol.md` — 完整协议（接口、参数、响应路径、品质表）。**实现任何网络请求前先读这里。**
+- `docs/qq-protocol.md`、`docs/netease-protocol.md`、`docs/migu-protocol.md` — 完整协议（接口、参数、响应路径、品质表）。**实现任何网络请求前先读这里。**
 - Python 参考实现：`/home/mofeng/play/musicdl`（只读，不要改那个仓库）。协议文档与 Python 源码冲突时，以真实请求结果为准，并更新协议文档。
 
 ## 技术约定
@@ -48,6 +48,8 @@
 10. 断点续传：`.part` + `.part.etag`，`Range` + `If-Range`；下载失败与 Ctrl-C 保留 `.part`。
 11. 网易云：不用 musicdl 自带的默认 `MUSIC_U` Cookie（不做登录）；第三方只接无 key 的 tmetu / chksz / jfjt / yutangxiaowu / cocodownloader / bugpk（被风控或重试后仍连不上时熔断；接口定义集中在 `netease/third_party.rs`），
     不接需要 key 或动态密钥的；拿到无损及以上即停。
+12. 咪咕：只做搜索 / 单曲 id / 取链 / 歌词（歌单、专辑、歌手、排行榜等入口直接报错）；只用官方 H5 接口，最高 MP3 320k，
+    不接第三方，不参与跨音源补链（`SourceKind::fallback_enabled`）。
 
 ## 里程碑
 

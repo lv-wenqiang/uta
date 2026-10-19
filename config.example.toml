@@ -45,7 +45,7 @@ url = "https://api.bugpk.com/api/163_music"
 
 [defaults]
 # 命令行未指定时的默认值（命令行参数优先）。
-# source = "qq"               # 默认音源：qq | netease（或 "163"）；["qq", "163"] 让 search 同时搜两个
+# source = "qq"               # 默认音源：qq | netease（或 "163"）| migu（只支持 search / get）；["qq", "163"] 让 search 同时搜两个
 # output = "~/Music"          # 输出目录，默认当前目录
 # max_quality = "sq"          # master|atmos|hires|sq|hq|std，默认 master（单首常达 150–200MB）
 # jobs = 8                    # 解析并发 1..=64
@@ -54,7 +54,7 @@ url = "https://api.bugpk.com/api/163_music"
 # 字段为空时连同两侧的分隔符一起省略。命令行 --name 会同时覆盖下面两项。
 # name = "{title} - {artist}"                  # 单曲（搜索、get、歌单、排行榜）
 # album_name = "{track:02}. {title} - {artist}" # 专辑 / 歌手下载（带曲序）
-# 下载存档：记录下载过的歌（每行 "qq <id>" / "netease <id>"），下次直接跳过，文件被改名、移走也不会重下。
+# 下载存档：记录下载过的歌（每行 "qq <id>" / "netease <id>" / "migu <id>"），下次直接跳过，文件被改名、移走也不会重下。
 # 命令行 --archive <文件> 临时指定，--no-archive 本次不用。
 # archive = "~/.local/share/uta/archive.txt"
 # 歌单、榜单、专辑、用户歌单、歌手热门歌曲下载后，在目录里按原顺序写一个 <名称>.m3u8（默认关闭）
