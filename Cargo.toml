@@ -1,6 +1,6 @@
 [package]
 name = "uta"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 description = "Command-line music search and downloader for QQ Music and NetEase Cloud Music, lossless first, shipped as a single static binary. For learning and research only; non-commercial use."
 license = "PolyForm-Noncommercial-1.0.0"
