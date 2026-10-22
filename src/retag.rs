@@ -20,6 +20,27 @@ const EXTS: &[&str] = &["flac", "mp3", "m4a", "ogg"];
 /// 每次搜索取的条数。
 const SEARCH_LIMIT: usize = 5;
 
+/// 展开命令行路径为 (扫描根, 文件) 对：目录本身是根，单个文件以其所在目录为根
+/// （`uta upgrade`、`uta organize` 用扫描根来决定新文件 / 子文件夹放在哪）。
+/// 同一文件的不同写法只取第一次出现。
+pub fn with_roots(inputs: &[PathBuf]) -> Result<Vec<(PathBuf, PathBuf)>> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for input in inputs {
+        let root = if input.is_dir() {
+            input.clone()
+        } else {
+            input.parent().map(Path::to_path_buf).unwrap_or_default()
+        };
+        for f in collect_files(std::slice::from_ref(input))? {
+            if seen.insert(same_file_key(&f)) {
+                out.push((root.clone(), f));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// 展开命令行给出的文件与目录（目录递归），只保留支持的音频文件，按路径排序去重。
 /// 同一文件的不同写法（`a/../x.flac`、相对 / 绝对路径）只保留第一个，免得 dupes 把文件当成自己的重复。
 pub fn collect_files(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
@@ -112,6 +133,38 @@ pub fn query_for(path: &Path, info: &FileInfo) -> (String, Option<String>) {
 pub fn is_match(song: &Song, title: &str, artist: Option<&str>, duration: u64) -> bool {
     merge::matches_query(song, title, artist)
         && (duration == 0 || song.interval == 0 || song.interval.abs_diff(duration) <= 5)
+}
+
+/// 本地已有的一首曲目：(歌名, 歌手, 时长秒)，标签优先、缺失时按文件名猜。
+pub type Existing = (String, Option<String>, u64);
+
+/// 扫描本地目录已有哪些曲目（`uta album --fill` 用来判断专辑里哪些曲目已经有本地文件）。
+/// 目录不存在视为空目录；读不出标题的文件直接跳过。
+pub async fn scan_existing(dir: &Path) -> Result<Vec<Existing>> {
+    if !tokio::fs::try_exists(dir).await.unwrap_or(false) {
+        return Ok(Vec::new());
+    }
+    let files = collect_files(std::slice::from_ref(&dir.to_path_buf()))?;
+    let mut out = Vec::with_capacity(files.len());
+    for f in files {
+        let p = f.clone();
+        let info = match tokio::task::spawn_blocking(move || tags::read_info(&p)).await {
+            Ok(Ok(i)) => i,
+            _ => continue,
+        };
+        let (title, artist) = query_for(&f, &info);
+        if !title.is_empty() {
+            out.push((title, artist, info.duration));
+        }
+    }
+    Ok(out)
+}
+
+/// 专辑里哪些曲目在 `existing` 中已经有本地文件。
+pub fn is_present(song: &Song, existing: &[Existing]) -> bool {
+    existing
+        .iter()
+        .any(|(t, a, d)| is_match(song, t, a.as_deref(), *d))
 }
 
 /// 单个文件的处理结果。
@@ -285,6 +338,17 @@ mod tests {
         PathBuf::from(s)
     }
 
+    /// 最小合法 FLAC（无 VORBIS_COMMENT）：标签全空，逼 `query_for` 走文件名兜底。
+    fn minimal_flac() -> Vec<u8> {
+        let mut v = b"fLaC".to_vec();
+        v.extend([0x80, 0x00, 0x00, 0x22]); // last=true, type=0 STREAMINFO, len=34
+        v.extend([0x10, 0x00, 0x10, 0x00]); // min/max block size 4096
+        v.extend([0x00, 0x00, 0x00, 0x00, 0x00, 0x00]); // min/max frame size
+        v.extend([0x0A, 0xC4, 0x42, 0xF0, 0x00, 0x00, 0x00, 0x00]);
+        v.extend([0u8; 16]); // MD5
+        v
+    }
+
     #[test]
     fn file_names() {
         assert_eq!(
@@ -313,6 +377,7 @@ mod tests {
         let info = FileInfo {
             title: Some("晴天".into()),
             artist: None,
+            album: None,
             duration: 269,
         };
         assert_eq!(
@@ -337,6 +402,37 @@ mod tests {
         assert!(is_match(&s, "晴天", None, 0));
         assert!(!is_match(&s, "晴天", Some("周杰伦"), 300));
         assert!(!is_match(&s, "晴天", Some("陈奕迅"), 269));
+    }
+
+    #[tokio::test]
+    async fn scan_existing_matches_by_filename() {
+        let dir = std::env::temp_dir().join(format!("uta-retag-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("01. 晴天 - 周杰伦.flac"), minimal_flac()).unwrap();
+
+        let existing = scan_existing(&dir).await.unwrap();
+        assert_eq!(existing.len(), 1);
+
+        let have = Song {
+            title: "晴天".into(),
+            singers: vec!["周杰伦".into()],
+            interval: 269,
+            ..Song::default()
+        };
+        let missing = Song {
+            title: "夜曲".into(),
+            singers: vec!["周杰伦".into()],
+            interval: 200,
+            ..Song::default()
+        };
+        assert!(is_present(&have, &existing));
+        assert!(!is_present(&missing, &existing));
+
+        // 不存在的目录当空目录处理，不报错
+        assert!(scan_existing(&dir.join("nope")).await.unwrap().is_empty());
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

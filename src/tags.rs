@@ -266,11 +266,12 @@ fn open(path: &Path) -> Result<TaggedFile> {
     Ok(Probe::open(path)?.guess_file_type()?.read()?)
 }
 
-/// 已有文件的基本信息（`uta tag` 用来匹配歌曲）。
+/// 已有文件的基本信息（`uta tag` 用来匹配歌曲，`uta organize` 用来按专辑归类）。
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct FileInfo {
     pub title: Option<String>,
     pub artist: Option<String>,
+    pub album: Option<String>,
     /// 时长（秒），未知为 0
     pub duration: u64,
 }
@@ -302,6 +303,7 @@ pub fn read_audio(path: &Path) -> Result<(FileInfo, AudioProps)> {
         FileInfo {
             title: tag.and_then(|t| get(t.title())),
             artist: tag.and_then(|t| get(t.artist())),
+            album: tag.and_then(|t| get(t.album())),
             duration: p.duration().as_secs(),
         },
         AudioProps {

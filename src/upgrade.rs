@@ -63,24 +63,12 @@ pub fn claim_targets(targets: &[PathBuf]) -> Vec<bool> {
         .collect()
 }
 
-/// 展开输入为 (扫描根, 文件)：目录的根是它自己，单个文件的根是所在目录；
-/// 只保留有损文件，同一文件只取第一次出现。
+/// 只保留有损文件；根与去重交给 `retag::with_roots`。
 pub fn with_roots(inputs: &[PathBuf]) -> Result<Vec<(PathBuf, PathBuf)>> {
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    for input in inputs {
-        let root = if input.is_dir() {
-            input.clone()
-        } else {
-            input.parent().map(Path::to_path_buf).unwrap_or_default()
-        };
-        for f in retag::collect_files(std::slice::from_ref(input))? {
-            if is_lossy(&f) && seen.insert(retag::same_file_key(&f)) {
-                out.push((root.clone(), f));
-            }
-        }
-    }
-    Ok(out)
+    Ok(retag::with_roots(inputs)?
+        .into_iter()
+        .filter(|(_, f)| is_lossy(f))
+        .collect())
 }
 
 /// 移动文件（自动创建目录）；跨文件系统时复制后删除。

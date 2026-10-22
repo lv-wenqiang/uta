@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 
-use super::{ArtistArgs, Pick, album, artist, chart, download_each, playlist, user};
+use super::{AlbumArgs, ArtistArgs, Pick, album, artist, chart, download_each, playlist, user};
 use crate::archive::Archive;
 use crate::cli::Settings;
 use crate::config::{Defaults, SyncEntry, SyncKind, expand_home};
@@ -96,7 +96,21 @@ async fn run_one(sources: &Sources, e: &SyncEntry, s: &Settings) -> Result<bool>
     match e.kind {
         SyncKind::Playlist => playlist(sources, &e.target, pick, s).await,
         SyncKind::Chart => chart(sources, Some(&e.target), pick, s).await,
-        SyncKind::Album => album(sources, Some(&e.target), None, e.num, false, true, s).await,
+        SyncKind::Album => {
+            album(
+                sources,
+                AlbumArgs {
+                    query: Some(&e.target),
+                    mid: None,
+                    num: e.num,
+                    json: false,
+                    yes: true,
+                    fill: None,
+                },
+                s,
+            )
+            .await
+        }
         SyncKind::User => user(sources, &e.target, false, pick, s).await,
         SyncKind::ArtistTop => {
             let args = ArtistArgs {

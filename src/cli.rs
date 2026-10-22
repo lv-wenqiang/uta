@@ -153,6 +153,9 @@ pub enum Command {
         /// 不弹出选择：关键词时取第 1 个专辑，并下载全部曲目
         #[arg(short = 'y', long)]
         yes: bool,
+        /// 补全到本地目录：按标签 / 文件名匹配目录里已有的文件，只下载缺的曲目（忽略 -o，直接下载到该目录）
+        #[arg(long, value_name = "DIR")]
+        fill: Option<PathBuf>,
         #[command(flatten)]
         common: CommonArgs,
     },
@@ -323,6 +326,19 @@ pub enum Command {
         /// 文件或目录（目录递归）
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<PathBuf>,
+        /// 只输出 JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// 离线按专辑标签把音频文件归类到子文件夹（目录本身为归类根，单个文件以所在目录为根）；
+    /// 没有专辑标签的、目标已存在的跳过，不覆盖、不改标签
+    Organize {
+        /// 文件或目录（目录递归）
+        #[arg(required = true, value_name = "PATH")]
+        paths: Vec<PathBuf>,
+        /// 只显示会移动到哪里，不真的移动
+        #[arg(long)]
+        dry_run: bool,
         /// 只输出 JSON
         #[arg(long)]
         json: bool,

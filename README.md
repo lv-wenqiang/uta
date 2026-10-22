@@ -42,6 +42,7 @@ uta get "晴天 - 周杰伦" "夜曲"         # "title - artist" also works: sea
 uta get -i list.txt                  # read from a file (- for stdin): one id / link / "title - artist" per line, # for comments
 uta album "十一月的萧邦"              # search albums → pick one → download to <output>/<artist> - <album>/ (numbered files, plus cover.jpg)
 uta album <album link> | --mid <id>  # specify the album directly; -y skips selection (first match for keywords)
+uta album --mid <id> --fill ~/Music/"artist - album"   # fill in a local album folder: only download tracks not already there
 uta artist "周杰伦"                  # artist → album list (release date / type / track count) → multi-select → one folder per album
 uta artist "周杰伦" -t studio,ep     # only studio albums and EPs (studio|ep|single|live|other); --order hot sorts by popularity
 uta artist <artist link> | --mid <id> # specify the artist directly; --json prints the album list; -y downloads every listed album
@@ -54,6 +55,7 @@ uta tag ~/Music                      # fill in tags / cover / lyrics / .lrc for 
 uta upgrade ~/Music                  # upgrade mp3 / m4a / ogg to lossless in place (new extension); originals go to .uta-replaced/
 uta sync                             # sync the playlists / charts / albums / artist top songs / user playlists listed in [[sync]]
 uta dupes ~/Music                    # find duplicate songs offline and mark the version to keep (changes no files)
+uta organize ~/Music --dry-run       # offline: sort files into <artist> - <album>/ subfolders by their ALBUM tag; preview first
 uta --proxy socks5h://127.0.0.1:1080 search "晴天"   # use a proxy (or set [network] proxy in the config)
 uta playlist <playlist> --report r.json   # write a JSON summary of the downloads when done (- for stdout)
 ```
@@ -187,6 +189,7 @@ or use `--mid`.
 | `-n, --num <N>` | Only the first N tracks |
 | `--json` | Print JSON only; no prompt, no download (for a keyword, prints the album search results) |
 | `-y, --yes` | Skip the prompts: for a keyword take the first album, and download every track |
+| `--fill <DIR>` | Fill in a local folder instead: match the album's tracks against files already in `DIR` (by tag, or file name when tags are missing; same title/artist, duration within 5s), and only download what's missing, straight into `DIR` (ignores `-o`) |
 
 ### `uta artist [name|link]`
 
@@ -249,7 +252,7 @@ new extension (`晴天 - 周杰伦.mp3` → `晴天 - 周杰伦.flac`). After a 
 `<scanned dir>/.uta-replaced/<relative path>` (` (1)` is appended on name clashes) for you to delete once checked; if the download
 fails the original is left alone. When a lossless file with the target name already exists, nothing is downloaded and only the original
 is moved; when several originals map to the same new file (e.g. `a.mp3` and `a.m4a`), only the first is upgraded. The download archive is not used for skipping (upgraded songs are usually in it already), but successful upgrades are recorded.
-`.uta-replaced/` is never scanned by `upgrade` / `tag` / `dupes`. Exit code is 1 if any file was unmatched or failed.
+`.uta-replaced/` is never scanned by `upgrade` / `tag` / `dupes` / `organize`. Exit code is 1 if any file was unmatched or failed.
 
 | Option | Default | Description |
 |---|---|---|
@@ -291,6 +294,20 @@ normalized title (case, full-/half-width and whitespace ignored, trailing bracke
 and first artist match, and whose durations are within 5s, count as the same song. Each group marks the version to keep: lossless first,
 then bit depth, sample rate, bitrate and file size. `--json` prints
 `[{title, artist, files: [{path, format, bits, sample_rate, bitrate, size, duration, keep}]}]`.
+
+### `uta organize <file or directory>...`
+
+Offline: sorts audio files into per-album subfolders based on their `ALBUM` tag (and `ARTIST` when present), named
+`<artist> - <album>/` like `uta album` downloads do. A directory given on the command line is its own sort root (nested
+files are moved straight under it); a single file uses its parent directory as the root. Files with no album tag are left
+in place and reported; a file already in its target folder is left alone (safe to re-run); if the target path is already
+taken (by another file, or by another file in this same run), that move is skipped rather than overwritten. A moved
+file's matching `.lrc` (same name, same folder) is moved along with it. No tags are changed, nothing is downloaded.
+
+| Option | Description |
+|---|---|
+| `--dry-run` | Only show where each file would move; move nothing |
+| `--json` | Print `[{path, status, to}]` instead (`status`: `move` / `already_in` / `no_album` / `conflict` / `broken`) |
 
 ### Download summary (`--report`)
 

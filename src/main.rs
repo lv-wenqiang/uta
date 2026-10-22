@@ -15,6 +15,7 @@ mod model;
 mod naming;
 mod net;
 mod netease;
+mod organize;
 mod probe;
 mod qq;
 mod report;
@@ -73,9 +74,17 @@ async fn run(cli: Cli) -> Result<bool> {
         clap_complete::generate(*shell, &mut Cli::command(), "uta", &mut std::io::stdout());
         return Ok(true);
     }
-    // 查重是纯本地操作：不需要配置与网络
+    // 查重、按专辑归类都是纯本地操作：不需要配置与网络
     if let Command::Dupes { paths, json } = &cli.command {
         return cmd::dupes(paths, *json).await;
+    }
+    if let Command::Organize {
+        paths,
+        dry_run,
+        json,
+    } = &cli.command
+    {
+        return cmd::organize(paths, *dry_run, *json).await;
     }
     let config = Config::load(cli.config.as_deref())?;
     let resolves = !matches!(cli.command, Command::Tag { .. });
@@ -177,16 +186,20 @@ async fn run(cli: Cli) -> Result<bool> {
             num,
             json,
             yes,
+            fill,
             common,
         } => {
             let settings = common.settings(&defaults)?.single("album")?;
             cmd::album(
                 &sources,
-                query.as_deref(),
-                mid.as_deref(),
-                *num,
-                *json,
-                *yes,
+                cmd::AlbumArgs {
+                    query: query.as_deref(),
+                    mid: mid.as_deref(),
+                    num: *num,
+                    json: *json,
+                    yes: *yes,
+                    fill: fill.as_deref(),
+                },
                 &settings,
             )
             .await
@@ -308,7 +321,10 @@ async fn run(cli: Cli) -> Result<bool> {
             let kinds = source_list(source, &defaults);
             Ok(doctor::run(&sources, &kinds).await)
         }
-        Command::Config { .. } | Command::Completions { .. } | Command::Dupes { .. } => {
+        Command::Config { .. }
+        | Command::Completions { .. }
+        | Command::Dupes { .. }
+        | Command::Organize { .. } => {
             unreachable!("已在前面处理")
         }
     };

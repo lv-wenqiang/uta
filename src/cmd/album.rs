@@ -1,10 +1,13 @@
 //! `uta album`：搜索或指定专辑后下载。
 
+use std::path::Path;
+
 use anyhow::{Context, Result};
 
-use super::collection::{Pick, download_collection};
+use super::collection::{Pick, download_collection, download_collection_in};
 use crate::cli::Settings;
 use crate::model::{self, AlbumHit, SourceKind};
+use crate::retag;
 use crate::source::{self, Sources};
 use crate::ui::{self, interactive, source_flag};
 
@@ -43,15 +46,25 @@ fn choose_album(hits: &[AlbumHit]) -> Result<Option<usize>> {
     ui::select_one("选择专辑：", labels)
 }
 
-pub async fn album(
-    sources: &Sources,
-    query: Option<&str>,
-    mid: Option<&str>,
-    num: Option<u32>,
-    json: bool,
-    yes: bool,
-    settings: &Settings,
-) -> Result<bool> {
+pub struct AlbumArgs<'a> {
+    pub query: Option<&'a str>,
+    pub mid: Option<&'a str>,
+    pub num: Option<u32>,
+    pub json: bool,
+    pub yes: bool,
+    /// 补全到本地目录：按标签 / 文件名匹配已有文件，只下载缺的曲目（忽略 `settings.output`）
+    pub fill: Option<&'a Path>,
+}
+
+pub async fn album(sources: &Sources, a: AlbumArgs<'_>, settings: &Settings) -> Result<bool> {
+    let AlbumArgs {
+        query,
+        mid,
+        num,
+        json,
+        yes,
+        fill,
+    } = a;
     let kind = query.map_or(settings.source(), |q| settings.source_for(q));
     source::ensure_full_featured(kind)?;
     let key = match (mid, query) {
@@ -95,11 +108,64 @@ pub async fn album(
         },
         (None, None) => unreachable!("clap 保证至少有一个"),
     };
-    let album = sources.album(&key).await?;
+    let mut album = sources.album(&key).await?;
     print_album_header(&album);
+    if let Some(n) = num {
+        album.songs.truncate(n as usize);
+    }
+    if let Some(dir) = fill {
+        return fill_missing(sources, album.songs, dir, json, yes, settings).await;
+    }
     let subdir = album.dir_name();
-    let pick = Pick { num, json, yes };
+    let pick = Pick {
+        num: None,
+        json,
+        yes,
+    };
     download_collection(sources, album.songs, &subdir, pick, true, settings).await
+}
+
+/// `--fill <DIR>`：按标签 / 文件名匹配 `dir` 里已有的文件，只下载专辑里缺的曲目，直接下载到 `dir`。
+async fn fill_missing(
+    sources: &Sources,
+    songs: Vec<model::Song>,
+    dir: &Path,
+    json: bool,
+    yes: bool,
+    settings: &Settings,
+) -> Result<bool> {
+    if !json {
+        eprintln!("扫描本地目录 {}…", dir.display());
+    }
+    let existing = retag::scan_existing(dir).await?;
+    let total = songs.len();
+    let missing: Vec<model::Song> = songs
+        .into_iter()
+        .filter(|s| !retag::is_present(s, &existing))
+        .collect();
+    if !json {
+        eprintln!(
+            "本地已有 {} 首，缺 {} 首",
+            total - missing.len(),
+            missing.len()
+        );
+    }
+    if missing.is_empty() {
+        if !json {
+            eprintln!("专辑已完整，无需下载");
+        }
+        return Ok(true);
+    }
+    let settings = &Settings {
+        output: dir.to_path_buf(),
+        ..settings.clone()
+    };
+    let pick = Pick {
+        num: None,
+        json,
+        yes,
+    };
+    download_collection_in(sources, missing, pick, true, settings).await
 }
 
 pub fn print_album_header(album: &model::Album) {
