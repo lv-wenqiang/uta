@@ -12,7 +12,7 @@
 ## 安装
 
 - **crates.io**：`cargo install uta`
-- **预编译二进制**：每次发布还会构建 Linux x86_64（musl 全静态）、macOS（Apple Silicon / Intel）、Windows x64 的压缩包，
+- **预编译二进制**：每次发布还会构建 Linux x86_64（musl 全静态）、macOS（Apple Silicon）、Windows x64 的压缩包，
   附在项目的 GitHub Releases 上（仓库目前为私有）。
 
 然后创建配置文件（见[配置](#配置)）——不配置第三方接口时通常拿不到无损。
@@ -382,7 +382,7 @@ scripts/build-musl.sh # devshell 已设置 CC_x86_64_unknown_linux_musl
 
 - `.github/workflows/ci.yml`：推送 main / PR 时跑 `fmt --check`、`clippy -D warnings`（含 `--no-default-features`）、`cargo test`、
   `cargo package`，再做 musl 静态构建。网络测试标了 `#[ignore]`，CI 不跑。
-- `.github/workflows/release.yml`：推送 `v*` 标签时，在 Linux musl、macOS（arm64 / x86_64）、Windows x64 上分别测试并构建，
+- `.github/workflows/release.yml`：推送 `v*` 标签时，在 Linux musl、macOS arm64、Windows x64 上分别构建并冒烟测试（clippy / 测试由 CI 负责），
   把全部压缩包（附 `.sha256`）发布到 GitHub Releases，再发布到 crates.io（token 取自 GitHub 环境 `crate` 的 `CRATE_TOKEN`）。
   手动触发只构建、不发布。⚠️ crates.io 上的源码公开且不可删除（只能 yank）。标签须与 `Cargo.toml` 版本一致：
 

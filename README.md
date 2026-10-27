@@ -14,7 +14,7 @@ keeping only the "fast lossless" path.
 ## Install
 
 - **From crates.io**: `cargo install uta`
-- **Prebuilt binaries**: each release also builds Linux x86_64 (fully static musl), macOS (Apple Silicon / Intel)
+- **Prebuilt binaries**: each release also builds Linux x86_64 (fully static musl), macOS (Apple Silicon)
   and Windows x64 archives; they are attached to the project's GitHub Releases (the repository is currently private).
 
 Then create a config file (see [Configuration](#configuration)) — without third-party endpoints you usually won't get lossless audio.
@@ -419,7 +419,7 @@ The toolchain version is pinned by `flake.lock`; upgrade with `nix flake update 
 
 - `.github/workflows/ci.yml`: on pushes to main and PRs — `fmt --check`, `clippy -D warnings` (also with `--no-default-features`),
   `cargo test`, `cargo package`, and a static musl build. Network tests are marked `#[ignore]` and don't run in CI.
-- `.github/workflows/release.yml`: on `v*` tags — tests and builds for Linux musl, macOS (arm64 / x86_64) and Windows x64,
+- `.github/workflows/release.yml`: on `v*` tags — builds and smoke-tests Linux musl, macOS arm64 and Windows x64 (clippy / tests run in CI),
   publishes all archives (with `.sha256`) to GitHub Releases, then publishes to crates.io
   (token from the `CRATE_TOKEN` secret of the `crate` environment). Manual runs only build, without publishing.
   The tag must match the version in `Cargo.toml`:

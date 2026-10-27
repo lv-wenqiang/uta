@@ -1,9 +1,22 @@
 name: CI
 
+# 只改文档 / nix 开发环境的提交不跑 CI（私有仓库按分钟计费，Windows 2 倍）
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "flake.nix"
+      - "flake.lock"
+      - ".envrc"
   pull_request:
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "flake.nix"
+      - "flake.lock"
+      - ".envrc"
   workflow_dispatch:
 
 concurrency:

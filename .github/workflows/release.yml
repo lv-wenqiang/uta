@@ -1,11 +1,13 @@
 name: Release
 
 # 推送 v* 标签（如 v0.2.0）时：
-#   1. check：标签与 Cargo.toml 版本一致、clippy、测试；
-#   2. build：Linux（musl 全静态）/ macOS（arm64、x86_64）/ Windows（x64，静态 CRT）各自测试、构建、打包；
+#   1. check：标签与 Cargo.toml 版本一致（clippy / 测试由 CI 在 main 上跑过，这里不重复）；
+#   2. build：Linux（musl 全静态）/ macOS（arm64，不再提供 x86_64）/ Windows（x64，静态 CRT）各自构建、冒烟测试、打包；
 #   3. release：把全部产物发布到 GitHub Releases；
 #   4. publish：发布到 crates.io（token 取自环境 `crate` 的 CRATE_TOKEN；未配置或该版本已存在则跳过）。
 # 手动触发（workflow_dispatch）只跑 check + build，产物在 Actions 页面下载，不发布。
+#
+# 不用 rust-cache：标签 ref 上存的缓存别的标签读不到，只白花保存时间（私有仓库按分钟计费，macOS 10 倍、Windows 2 倍）。
 on:
   push:
     tags: ["v*"]
@@ -31,12 +33,6 @@ jobs:
             echo "::error::标签 $GITHUB_REF_NAME 与 Cargo.toml 版本 $ver 不一致"
             exit 1
           fi
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo test --locked
 
   build:
     needs: check
@@ -46,17 +42,10 @@ jobs:
         include:
           - target: x86_64-unknown-linux-musl
             os: ubuntu-latest
-            test: true
           - target: aarch64-apple-darwin
             os: macos-latest
-            test: true
-          # 在 arm64 runner 上交叉编译，不能原生运行测试
-          - target: x86_64-apple-darwin
-            os: macos-latest
-            test: false
           - target: x86_64-pc-windows-msvc
             os: windows-latest
-            test: true
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -66,17 +55,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
       - name: 版本名
         run: |
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then v="$GITHUB_REF_NAME"; else v="snapshot-${GITHUB_SHA::7}"; fi
           echo "VERSION=$v" >> "$GITHUB_ENV"
-      # Linux 的测试用 gnu 目标跑（musl 产物在下面单独构建）
-      - name: 测试
-        if: matrix.test
-        run: cargo test --locked
       - name: 构建（Linux musl 全静态）
         if: matrix.os == 'ubuntu-latest'
         run: |
@@ -89,7 +71,6 @@ jobs:
           RUSTFLAGS: ${{ contains(matrix.target, 'windows') && '-C target-feature=+crt-static' || '' }}
         run: cargo build --release --locked --target ${{ matrix.target }}
       - name: 冒烟测试
-        if: matrix.test
         run: |
           bin=target/${{ matrix.target }}/release/uta
           [ -f "$bin.exe" ] && bin="$bin.exe"
@@ -103,7 +84,7 @@ jobs:
           [ -f "$bin.exe" ] && bin="$bin.exe"
           cp "$bin" README.md config.example.toml "dist/$name/"
           cd dist
-          if [[ "${{ matrix.target }}" == *windows* ]]; then
+          if [[ "$name" == *windows* ]]; then
             archive="$name.zip"
             7z a -tzip "$archive" "$name" > /dev/null
           else
@@ -150,7 +131,6 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
       - name: 发布
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CRATE_TOKEN }}
@@ -167,4 +147,5 @@ jobs:
             echo "::notice::uta $ver 已在 crates.io，跳过"
             exit 0
           fi
-          cargo publish --locked
+          # 打包后的编译验证 CI 的 cargo package 已做过，这里跳过，省一次完整编译
+          cargo publish --locked --no-verify
