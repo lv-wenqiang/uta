@@ -11,6 +11,7 @@ on:
       - "flake.lock"
       - ".envrc"
   pull_request:
+    branches: [main]
     paths-ignore:
       - "**.md"
       - "docs/**"
