@@ -1,4 +1,4 @@
-//! 歌单 / 专辑 / 榜单共用的下载流程，以及 `uta playlist`。
+//! 歌单 / 专辑 / 榜单共用的下载流程，以及 `uta playlist`（链接 / ID，或按关键词搜索歌单）。
 
 use anyhow::Result;
 
@@ -6,9 +6,9 @@ use super::{download_and_report, resolve_all};
 use crate::cli::Settings;
 use crate::download::{self, Item};
 use crate::m3u;
-use crate::model::{Playlist, Song, SourceKind};
+use crate::model::{Playlist, PlaylistHit, Song, SourceKind};
 use crate::source::Sources;
-use crate::ui::{choose_items, interactive, print_items};
+use crate::ui::{self, choose_items, interactive, print_items, source_flag};
 
 /// 歌单 / 专辑 / 榜单共用的选项。
 #[derive(Clone, Copy)]
@@ -113,6 +113,57 @@ pub async fn download_collection_in(
     download_and_report(sources, &selected, settings, album).await
 }
 
+/// 不是链接也不是纯数字 ID 的输入按关键词搜索歌单。
+fn is_keyword(input: &str) -> bool {
+    let input = input.trim();
+    !input.contains("://") && !input.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// 播放量：过万显示为"x.x万"、过亿显示为"x.x亿"。
+fn fmt_count(n: u64) -> String {
+    match n {
+        100_000_000.. => format!("{:.1}亿", n as f64 / 1e8),
+        10_000.. => format!("{:.1}万", n as f64 / 1e4),
+        _ => n.to_string(),
+    }
+}
+
+fn print_playlist_hits(hits: &[PlaylistHit]) {
+    ui::print_rows(
+        &["歌单", "创建者", "曲目数", "播放量", "id"],
+        0,
+        hits.iter().map(|h| {
+            [
+                h.name.clone(),
+                h.creator.clone(),
+                h.song_num.to_string(),
+                fmt_count(h.play_count),
+                h.id.clone(),
+            ]
+        }),
+    );
+}
+
+/// 单选一个歌单；取消返回 None。
+fn choose_playlist(hits: &[PlaylistHit]) -> Result<Option<usize>> {
+    let labels: Vec<String> = hits
+        .iter()
+        .enumerate()
+        .map(|(i, h)| {
+            format!(
+                "{:>2}. {} - {}（{} 首，{} 次播放）",
+                i + 1,
+                h.name,
+                h.creator,
+                h.song_num,
+                fmt_count(h.play_count)
+            )
+        })
+        .collect();
+    ui::select_one("选择歌单：", labels)
+}
+
+/// `uta playlist`：链接 / ID 直接下载；关键词先搜索歌单再选一个（`-y` 取第 1 个）。
 pub async fn playlist(
     sources: &Sources,
     input: &str,
@@ -120,7 +171,40 @@ pub async fn playlist(
     settings: &Settings,
 ) -> Result<bool> {
     let kind = settings.source_for(input);
-    download_playlist(sources, kind, input, pick, settings).await
+    if !is_keyword(input) {
+        return download_playlist(sources, kind, input, pick, settings).await;
+    }
+    let q = input.trim();
+    let mut hits = sources.search_playlists(kind, q, 10).await?;
+    // 空歌单下载时会报错，直接不列
+    hits.retain(|h| h.song_num > 0);
+    if hits.is_empty() {
+        anyhow::bail!("没有搜索到“{q}”相关的{}歌单", kind.label());
+    }
+    if pick.json {
+        println!("{}", serde_json::to_string_pretty(&hits)?);
+        return Ok(true);
+    }
+    print_playlist_hits(&hits);
+    let idx = if pick.yes {
+        eprintln!("-y：选择第 1 个结果《{}》", hits[0].name);
+        0
+    } else if !interactive() {
+        eprintln!(
+            "非交互环境，无法选择歌单。可用 `uta playlist{} <id>`、歌单链接，或加 -y 选第 1 个结果。",
+            source_flag(kind)
+        );
+        return Ok(true);
+    } else {
+        match choose_playlist(&hits)? {
+            Some(i) => i,
+            None => {
+                eprintln!("未选择歌单");
+                return Ok(true);
+            }
+        }
+    };
+    download_playlist(sources, kind, &hits[idx].id, pick, settings).await
 }
 
 pub async fn download_playlist(
@@ -138,4 +222,25 @@ pub async fn download_playlist(
     }
     // 与 Python 版一致：歌单下载到以歌单名命名的子目录
     download_collection(sources, songs, &name, pick, false, settings).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyword_or_id() {
+        assert!(is_keyword("周杰伦"));
+        assert!(is_keyword("2024 新歌"));
+        assert!(!is_keyword(" 7039749142 "));
+        assert!(!is_keyword("https://y.qq.com/n/ryqq/playlist/7039749142"));
+        assert!(!is_keyword("https://c6.y.qq.com/base/fcgi-bin/u?__=abc"));
+    }
+
+    #[test]
+    fn count_format() {
+        assert_eq!(fmt_count(9999), "9999");
+        assert_eq!(fmt_count(51_606_590), "5160.7万");
+        assert_eq!(fmt_count(416_768_481), "4.2亿");
+    }
 }

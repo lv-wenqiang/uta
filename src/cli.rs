@@ -120,17 +120,17 @@ pub enum Command {
         #[command(flatten)]
         common: CommonArgs,
     },
-    /// 下载歌单（歌单链接或数字 ID）
+    /// 下载歌单（歌单链接、数字 ID，或关键词搜索歌单）
     Playlist {
-        /// 歌单链接或 ID，如 https://y.qq.com/n/ryqq/playlist/7039749142、https://music.163.com/#/playlist?id=3778678
+        /// 歌单链接、ID 或关键词，如 https://y.qq.com/n/ryqq/playlist/7039749142、https://music.163.com/#/playlist?id=3778678、"周杰伦"
         playlist: String,
         /// 只取前 N 首
         #[arg(short = 'n', long, value_parser = clap::value_parser!(u32).range(1..))]
         num: Option<u32>,
-        /// 只输出 JSON，不交互、不下载
+        /// 只输出 JSON，不交互、不下载（关键词时输出歌单搜索结果）
         #[arg(long)]
         json: bool,
-        /// 不弹出选择，直接下载全部
+        /// 不弹出选择：关键词时取第 1 个歌单，并下载全部曲目
         #[arg(short = 'y', long)]
         yes: bool,
         #[command(flatten)]

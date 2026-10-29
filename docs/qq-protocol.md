@@ -312,7 +312,9 @@ Rust 版 1 次请求后按品质表从高到低挑首个能通过 probe 的。
   Python 会先 HEAD 跟随跳转再取 ID（兼容 `c6.y.qq.com/base/fcgi-bin/u?__=…` 短链），并要求域名属于
   `y.qq.com / i.y.qq.com / m.y.qq.com / c.y.qq.com / c6.y.qq.com / music.qq.com`。
   Rust 版：能直接取到 ID 就不发请求；取不到且是 QQ 域名时 GET 跟随跳转后再取。**短链跳转未实测**（手头没有短链样本）。
-- 找歌单 ID 的办法：搜索 `search_type=3`，响应 `body.item_songlist[].dissid`。
+- **搜索歌单**（`uta playlist <关键词>`，实测 2026-10-29）：同歌曲搜索，`search_type=3`，结果在 `body.item_songlist[]`，能翻页。
+  每项取 `dissid`（即 disstid）、`dissname`（带 `<em>` 标签）、`nickname`（创建者）、`songnum`、`listennum`（播放量）；
+  另有 `logo`、`createtime`、`description`。同样受 QIMEI36 限流（空列表），按歌曲搜索的办法换 QIMEI36 重试。
 - Python 把歌单下载到以歌单名命名的子目录，Rust 版同样是 `<输出目录>/<歌单名>/`。
 
 ## 3.5 专辑（Python 版没有，以下全部为实测）

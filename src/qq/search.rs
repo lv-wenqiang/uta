@@ -131,6 +131,7 @@ pub enum SearchType {
     Song,
     Singer,
     Album,
+    Playlist,
 }
 
 impl SearchType {
@@ -139,6 +140,7 @@ impl SearchType {
             SearchType::Song => 0,
             SearchType::Singer => 1,
             SearchType::Album => 2,
+            SearchType::Playlist => 3,
         }
     }
 
@@ -148,6 +150,7 @@ impl SearchType {
             // 实测歌手结果不在 item_singer，而在 body.singer
             SearchType::Singer => "singer",
             SearchType::Album => "item_album",
+            SearchType::Playlist => "item_songlist",
         }
     }
 }
@@ -335,6 +338,8 @@ mod tests {
         assert!(parse_items(&json!({}), SearchType::Song).is_empty());
         let albums = json!({"data": {"body": {"item_album": [{"albummid": "x"}]}}});
         assert_eq!(parse_items(&albums, SearchType::Album).len(), 1);
+        let lists = json!({"data": {"body": {"item_songlist": [{"dissid": "1"}]}}});
+        assert_eq!(parse_items(&lists, SearchType::Playlist).len(), 1);
     }
 }
 

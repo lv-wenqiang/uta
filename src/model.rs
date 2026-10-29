@@ -195,6 +195,18 @@ pub struct AlbumHit {
     pub publish_date: String,
 }
 
+/// 歌单搜索结果。
+#[derive(Debug, Clone, Serialize)]
+pub struct PlaylistHit {
+    /// 歌单 id（QQ 为 disstid，网易为歌单 id）
+    pub id: String,
+    pub name: String,
+    /// 创建者昵称
+    pub creator: String,
+    pub song_num: u64,
+    pub play_count: u64,
+}
+
 #[derive(Debug)]
 pub struct Album {
     /// 音源内的标识：QQ 为 mid，网易为数字 id

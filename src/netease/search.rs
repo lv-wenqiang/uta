@@ -13,7 +13,7 @@ pub(super) const SEARCH_PAGE: usize = 100;
 /// 详情批量大小（实测 200 个一次返回 200 条）。
 const DETAIL_BATCH: usize = 200;
 
-/// cloudsearch：`type` 1 歌曲、10 专辑、100 歌手。返回 `result` 节点。
+/// cloudsearch：`type` 1 歌曲、10 专辑、100 歌手、1000 歌单。返回 `result` 节点。
 pub(super) async fn cloudsearch(
     session: &Session,
     keyword: &str,
@@ -156,6 +156,10 @@ mod net_tests {
         let albums = artist_albums(&s, "9548", AlbumOrder::New).await.unwrap();
         assert!(albums.len() >= 28);
         assert!(artist_albums(&s, "1", AlbumOrder::New).await.is_err());
+        let lists = crate::netease::playlist::search(&s, "周杰伦", 10)
+            .await
+            .unwrap();
+        assert_eq!(lists.len(), 10);
         let pl = playlist(&s, "3778678").await.unwrap();
         assert!(
             pl.songs.len() > 100,

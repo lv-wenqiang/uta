@@ -42,7 +42,8 @@ download：流式 GET，不需要 Referer；CDN 支持 Range / ETag，可断点�
 
 `POST https://music.163.com/api/cloudsearch/pc`，表单 `s=<关键词>&type=<类型>&limit=<条数>&offset=<偏移>`。
 
-- `type`：1 歌曲（`result.songs`）、10 专辑（`result.albums`）、100 歌手（`result.artists`）。
+- `type`：1 歌曲（`result.songs`）、10 专辑（`result.albums`）、100 歌手（`result.artists`）、1000 歌单（`result.playlists`）。
+  - 歌单（实测 2026-10-29，搜索"周杰伦"）：`result.playlistCount` 为总数；每项取 `id`、`name`、`trackCount`、`playCount`、`creator.nickname`，`id` 即歌单 id（按第 5 节取曲目）。
 - 单页最多 100 条，`offset` 用来翻页（`--page`、交互「加载下一页」直接传 `offset=(页码-1)*N`）；返回条数少于 `limit` 即已到底。
 - 专辑结果：`id`、`name`、`artist.name` / `artists[]`、`size`（曲目数）、`publishTime`（毫秒）。
 - 歌手结果：`id`、`name`、`albumSize`、`musicSize`。搜"田馥甄"，第一条就是本人（9548）。

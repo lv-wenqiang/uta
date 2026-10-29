@@ -2,14 +2,16 @@
 //!
 //! 实测歌曲是旧格式字段（songmid / songname / albummid / albumname / sizeflac / size320），
 //! 与搜索的 item_song 不同；整张歌单一次返回，不分页。
+//! 歌单搜索走搜索接口 `search_type=3`，结果在 `body.item_songlist`。
 
 use anyhow::{Context, Result, bail};
+use futures::future::try_join_all;
 use serde_json::Value;
 use tracing::debug;
 
-use super::search::{clean_text, cover_url};
+use super::search::{PAGE_SIZE, SearchType, clean_text, cover_url, plan_pages, search_page};
 use super::{Session, is_qq_host};
-use crate::model::{Playlist, Song, SourceKind};
+use crate::model::{Playlist, PlaylistHit, Song, SourceKind};
 
 const ENDPOINT: &str = "https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg";
 fn is_id(s: &str) -> bool {
@@ -147,10 +149,59 @@ pub async fn fetch(session: &Session, id: &str) -> Result<Playlist> {
     parse_response(id, &v)
 }
 
+/// 歌单搜索结果的一项（`item_songlist`）。`dissname` 带 `<em>` 高亮标签。
+pub fn hit_from_item(item: &Value) -> Option<PlaylistHit> {
+    let s = |k: &str| item.get(k).and_then(Value::as_str).map(clean_text);
+    let n = |k: &str| item.get(k).and_then(Value::as_u64).unwrap_or(0);
+    Some(PlaylistHit {
+        id: s("dissid").filter(|i| is_id(i))?,
+        name: s("dissname").unwrap_or_default(),
+        creator: s("nickname").unwrap_or_default(),
+        song_num: n("songnum"),
+        play_count: n("listennum"),
+    })
+}
+
+/// 按关键词搜索歌单，最多 `limit` 条。
+pub async fn search(session: &Session, keyword: &str, limit: usize) -> Result<Vec<PlaylistHit>> {
+    let pages = plan_pages(limit, PAGE_SIZE.min(limit.max(1)));
+    let results = try_join_all(
+        pages
+            .iter()
+            .map(|&(page, size)| search_page(session, keyword, SearchType::Playlist, page, size)),
+    )
+    .await?;
+    let mut seen = std::collections::HashSet::new();
+    Ok(results
+        .iter()
+        .flatten()
+        .filter_map(hit_from_item)
+        .filter(|h| seen.insert(h.id.clone()))
+        .take(limit)
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn hit_from_search_item() {
+        // 实测字段（2026-10-29，搜索"周杰伦" search_type=3，节选）
+        let item = json!({
+            "dissid": "7039749142", "dissname": "百听不厌的<em>周杰伦</em>",
+            "nickname": "QQ音乐官方", "songnum": 99, "listennum": 416768481
+        });
+        let h = hit_from_item(&item).unwrap();
+        assert_eq!(
+            (h.id.as_str(), h.name.as_str(), h.creator.as_str()),
+            ("7039749142", "百听不厌的周杰伦", "QQ音乐官方")
+        );
+        assert_eq!((h.song_num, h.play_count), (99, 416768481));
+        assert!(hit_from_item(&json!({"dissname": "无 id"})).is_none());
+        assert!(hit_from_item(&json!({"dissid": "0x"})).is_none());
+    }
 
     #[test]
     fn ids_from_inputs() {
@@ -264,5 +315,8 @@ mod net_tests {
                 .all(|s| !s.id.is_empty() && !s.title.is_empty())
         );
         assert!(fetch(&session, "1").await.is_err());
+        let hits = search(&session, "周杰伦", 15).await.unwrap();
+        assert_eq!(hits.len(), 15);
+        assert!(hits.iter().all(|h| !h.name.contains('<') && h.song_num > 0));
     }
 }

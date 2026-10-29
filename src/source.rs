@@ -8,8 +8,8 @@ use tracing::debug;
 
 use crate::config::Config;
 use crate::model::{
-    Album, AlbumHit, AlbumOrder, ArtistAlbum, Chart, Playlist, ResolveOptions, Resolved, SingerHit,
-    Song, SourceKind, UserPlaylists,
+    Album, AlbumHit, AlbumOrder, ArtistAlbum, Chart, Playlist, PlaylistHit, ResolveOptions,
+    Resolved, SingerHit, Song, SourceKind, UserPlaylists,
 };
 use crate::{migu, netease, qq};
 
@@ -235,6 +235,20 @@ impl Sources {
                 let id = netease::resolve_id(&self.netease, input, "playlist").await?;
                 netease::playlist::playlist(&self.netease, &id).await
             }
+            SourceKind::Migu => Err(only_search(kind)),
+        }
+    }
+
+    /// 按关键词搜索歌单。
+    pub async fn search_playlists(
+        &self,
+        kind: SourceKind,
+        keyword: &str,
+        limit: usize,
+    ) -> Result<Vec<PlaylistHit>> {
+        match kind {
+            SourceKind::Qq => qq::playlist::search(&self.qq, keyword, limit).await,
+            SourceKind::Netease => netease::playlist::search(&self.netease, keyword, limit).await,
             SourceKind::Migu => Err(only_search(kind)),
         }
     }

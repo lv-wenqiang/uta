@@ -48,6 +48,7 @@ uta artist "周杰伦" -t studio,ep     # only studio albums and EPs (studio|ep|
 uta artist <artist link> | --mid <id> # specify the artist directly; --json prints the album list; -y downloads every listed album
 uta artist "周杰伦" --top 30          # the artist's 30 most popular songs instead (default 50; NetEase max 50) → <artist> - 热门歌曲/
 uta playlist <playlist link or id>   # download a whole playlist to <output>/<playlist name>/ (all selected by default; -y skips selection)
+uta playlist "周杰伦"                # search playlists by keyword → pick one → download (-y takes the first match; --json prints the matches)
 uta chart                            # list charts → pick one → download to <output>/<source> - <chart name>/
 uta chart 热歌榜 -n 50 -y             # pick a chart by (partial) name or id; -s 163 for NetEase charts
 uta user <profile link or user id>   # a user's public playlists → multi-select → one folder per playlist
@@ -169,14 +170,16 @@ is 1. Plain digits, 14-character alphanumerics (QQ songmid) and links are treate
 ### `uta playlist <playlist>`
 
 Download a whole playlist to `<output>/<playlist name>/`. Takes a playlist link or ID, e.g.
-`https://y.qq.com/n/ryqq/playlist/7039749142` or `https://music.163.com/#/playlist?id=3778678`.
+`https://y.qq.com/n/ryqq/playlist/7039749142` or `https://music.163.com/#/playlist?id=3778678`,
+or a keyword: anything that is neither a link nor all digits searches playlists (QQ or NetEase, `-s`) and lists the
+top 10 matches (name, creator, track count, play count) to pick one from. `[[sync]]` entries still need a link or ID.
 In a terminal every track starts selected.
 
 | Option | Description |
 |---|---|
 | `-n, --num <N>` | Only the first N tracks |
-| `--json` | Print JSON only; no prompt, no download |
-| `-y, --yes` | Skip the prompt and download everything |
+| `--json` | Print JSON only; no prompt, no download (for a keyword: the playlist matches) |
+| `-y, --yes` | Skip the prompts: for a keyword take the first match; download every track |
 
 ### `uta album [keyword|link]`
 
