@@ -319,7 +319,29 @@ pub enum Entry {
     },
 }
 
-fn plan_one(root: &Path, file: &Path, target: Target, opts: Options) -> Entry {
+/// 目标路径：指定了输出目录就按相对扫描根的路径放进去，否则放在原位置；扩展名换成目标格式的。
+fn target_path(root: &Path, file: &Path, target: Target, output: Option<&Path>) -> PathBuf {
+    match output {
+        Some(out) => {
+            let rel = file
+                .strip_prefix(root)
+                .ok()
+                .filter(|r| !r.as_os_str().is_empty())
+                .or_else(|| file.file_name().map(Path::new))
+                .unwrap_or(file);
+            out.join(rel).with_extension(target.ext())
+        }
+        None => file.with_extension(target.ext()),
+    }
+}
+
+fn plan_one(
+    root: &Path,
+    file: &Path,
+    target: Target,
+    opts: Options,
+    output: Option<&Path>,
+) -> Entry {
     let broken = || Entry::Broken {
         path: file.to_path_buf(),
     };
@@ -345,7 +367,7 @@ fn plan_one(root: &Path, file: &Path, target: Target, opts: Options) -> Entry {
         Verdict::Convert { lossy_source } => Entry::Convert {
             root: root.to_path_buf(),
             from: file.to_path_buf(),
-            to: file.with_extension(target.ext()),
+            to: target_path(root, file, target, output),
             from_codec: codec,
             lossy_source,
             opts: eff,
@@ -355,16 +377,24 @@ fn plan_one(root: &Path, file: &Path, target: Target, opts: Options) -> Entry {
 
 /// 批量规划：(扫描根, 文件) → 结论，与输入同序。同步函数（读标签），调用方放到 spawn_blocking。
 /// 目标已存在（属于其他文件）或被本次批量中更靠前的文件占用的，算冲突。
-pub fn plan(pairs: &[(PathBuf, PathBuf)], target: Target, opts: Options) -> Vec<Entry> {
+pub fn plan(
+    pairs: &[(PathBuf, PathBuf)],
+    target: Target,
+    opts: Options,
+    output: Option<&Path>,
+) -> Vec<Entry> {
     let mut claimed = HashSet::new();
     pairs
         .iter()
         .map(|(root, file)| {
-            let entry = plan_one(root, file, target, opts);
+            let entry = plan_one(root, file, target, opts, output);
             let Entry::Convert { from, to, .. } = &entry else {
                 return entry;
             };
-            let same_path = retag::same_file_key(to) == retag::same_file_key(from);
+            // 默认模式下目标就是原文件（同扩展名重编码）是允许的，原文件会先被移走；
+            // 输出目录模式不动原文件，目标已存在一律不覆盖
+            let same_path =
+                output.is_none() && retag::same_file_key(to) == retag::same_file_key(from);
             let taken = !same_path && to.exists();
             // 大小写不敏感，与 download::plan_paths 一致
             let dup = !claimed.insert(to.display().to_string().to_lowercase());
@@ -514,8 +544,8 @@ pub fn ffmpeg_args(
 #[derive(Debug)]
 pub struct Done {
     pub to: PathBuf,
-    /// 原文件被移到哪
-    pub backup: PathBuf,
+    /// 原文件被移到哪；输出目录模式下原文件不动，为 None
+    pub backup: Option<PathBuf>,
     pub size_in: u64,
     pub size_out: u64,
 }
@@ -556,15 +586,20 @@ async fn run_ffmpeg(ffmpeg: &Path, args: &[OsString]) -> Result<()> {
 }
 
 /// 转换一个文件：先转到临时文件，成功后才把原文件移到 `<根>/.uta-converted/`，再把临时文件改成目标名。
+/// `backup_root` 为 None（指定了输出目录）时不动原文件，只把结果放到目标位置。
 /// 任何一步失败，原文件都留在原处。带封面转换失败时（如封面格式 mp4 容器不认）会去掉封面重试一次。
 pub async fn convert_one(
     ffmpeg: &Path,
     target: Target,
-    root: &Path,
+    backup_root: Option<&Path>,
     from: &Path,
     to: &Path,
     opts: Options,
 ) -> Result<Done> {
+    if let Some(dir) = to.parent() {
+        std::fs::create_dir_all(dir)
+            .with_context(|| format!("无法创建输出目录 {}", dir.display()))?;
+    }
     let tmp = tmp_path(to);
     let _ = std::fs::remove_file(&tmp);
     let _guard = TempFile(tmp.clone());
@@ -580,11 +615,15 @@ pub async fn convert_one(
         bail!("ffmpeg 没有产出任何数据");
     }
     let size_in = std::fs::metadata(from).map(|m| m.len()).unwrap_or(0);
-    let backup = upgrade::backup_in(root, CONVERTED_DIR, from);
-    upgrade::move_file(from, &backup).context("无法把原文件移到备份目录")?;
+    let backup = backup_root.map(|root| upgrade::backup_in(root, CONVERTED_DIR, from));
+    if let Some(backup) = &backup {
+        upgrade::move_file(from, backup).context("无法把原文件移到备份目录")?;
+    }
     if let Err(e) = std::fs::rename(&tmp, to) {
         // 放不到目标位置：把原文件放回去
-        let _ = upgrade::move_file(&backup, from);
+        if let Some(backup) = &backup {
+            let _ = upgrade::move_file(backup, from);
+        }
         return Err(e).with_context(|| format!("无法写入 {}", to.display()));
     }
     Ok(Done {
@@ -870,5 +909,25 @@ mod tests {
         let t = tmp_path(Path::new("/m/a/晴天.m4a"));
         assert_eq!(t, Path::new("/m/a/晴天.m4a.uta-tmp"));
         assert!(codec_of(&t, false).is_none());
+    }
+
+    #[test]
+    fn target_in_output_dir() {
+        let root = Path::new("/m");
+        let f = Path::new("/m/周杰伦/晴天.flac");
+        let out = Path::new("/o");
+        assert_eq!(
+            target_path(root, f, Target::Mp3Vbr(0), Some(out)),
+            Path::new("/o/周杰伦/晴天.mp3")
+        );
+        assert_eq!(
+            target_path(root, f, Target::Alac, None),
+            Path::new("/m/周杰伦/晴天.m4a")
+        );
+        // 文件不在根下时只取文件名
+        assert_eq!(
+            target_path(Path::new("/x"), f, Target::Flac, Some(out)),
+            Path::new("/o/晴天.flac")
+        );
     }
 }

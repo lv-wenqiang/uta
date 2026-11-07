@@ -91,6 +91,7 @@ async fn run(cli: Cli) -> Result<bool> {
         paths,
         to,
         ffmpeg,
+        output,
         sample_rate,
         bit_depth,
         dry_run,
@@ -110,6 +111,7 @@ async fn run(cli: Cli) -> Result<bool> {
                     .as_deref()
                     .map(|b| b.parse().expect("已由 clap 限定为 16 / 24")),
             },
+            output: output.as_deref(),
             dry_run: *dry_run,
             jobs,
         })

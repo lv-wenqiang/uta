@@ -343,7 +343,8 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// 离线转换音频格式（需要外部 ffmpeg）：原文件移到各扫描根目录下的 .uta-converted/，新文件放在原位置（换扩展名）
+    /// 离线转换音频格式（需要外部 ffmpeg）：默认原文件移到各扫描根目录下的 .uta-converted/，新文件放在原位置（换扩展名）；
+    /// 指定 --output 时原文件不动，结果按相对路径输出到该目录
     Convert {
         /// 文件或目录（目录递归）
         #[arg(required = true, value_name = "PATH")]
@@ -354,6 +355,9 @@ pub enum Command {
         /// ffmpeg 的路径（文件或所在目录）[默认: 依次找当前目录、uta 所在目录、PATH]
         #[arg(long, value_name = "PATH")]
         ffmpeg: Option<PathBuf>,
+        /// 输出目录：指定后不移动原文件，转换结果按相对扫描根的路径放到这里（目标已存在则跳过）
+        #[arg(short = 'o', long, value_name = "DIR")]
+        output: Option<PathBuf>,
         /// flac / alac 目标：采样率高于此值时降到此值（Hz，如 44100、48000；不会升采样）
         #[arg(long, value_name = "HZ", value_parser = clap::value_parser!(u32).range(8000..=384000))]
         sample_rate: Option<u32>,

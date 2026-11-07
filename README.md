@@ -322,6 +322,7 @@ error and exits before touching anything. The new file goes next to the old one 
 clashes), so nothing is ever deleted. Tags, embedded cover and lyrics are carried over; a sidecar `.lrc` stays where it is.
 Each file is converted to a temporary file first, so a failure leaves the original untouched. `.uta-converted/` is never scanned by
 `upgrade` / `tag` / `dupes` / `organize` / `convert`. Exit code is 1 on failures, conflicts or unreadable files.
+With `-o <DIR>` nothing is moved: the originals stay put and the converted files are written under `<DIR>` instead.
 
 | Preset (`-t`) | Output |
 |---|---|
@@ -339,6 +340,7 @@ that file is skipped rather than overwritten.
 | Option | Default | Description |
 |---|---|---|
 | `--ffmpeg <PATH>` | auto | ffmpeg executable (or the directory containing it) |
+| `-o, --output <DIR>` | off | Leave the originals alone and write the results under `<DIR>`, keeping the path relative to the scanned directory (existing targets are skipped, never overwritten); files already in the target format are not copied |
 | `--sample-rate <HZ>` | keep | `flac` / `alac` only: downsample when the source is higher (never upsamples) |
 | `--bit-depth <16 or 24>` | keep | `flac` / `alac` only: reduce the bit depth when the source is higher |
 | `--dry-run` | off | Only list what would be converted (still requires ffmpeg) |

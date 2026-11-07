@@ -14,6 +14,8 @@ pub struct ConvertArgs<'a> {
     pub target: Target,
     pub ffmpeg: Option<&'a std::path::Path>,
     pub opts: Options,
+    /// 输出目录；指定后不移动原文件
+    pub output: Option<&'a std::path::Path>,
     pub dry_run: bool,
     pub jobs: usize,
 }
@@ -24,6 +26,7 @@ pub async fn convert(args: ConvertArgs<'_>) -> Result<bool> {
         target,
         ffmpeg,
         opts,
+        output,
         dry_run,
         jobs,
     } = args;
@@ -34,11 +37,16 @@ pub async fn convert(args: ConvertArgs<'_>) -> Result<bool> {
     let ffmpeg = convert::find_ffmpeg(ffmpeg)?;
     convert::check_ffmpeg(&ffmpeg, target)?;
 
+    let output = output.map(std::path::Path::to_path_buf);
     let pairs = retag::with_roots(paths)?;
     if pairs.is_empty() {
         anyhow::bail!("没有找到音频文件（支持 flac / mp3 / m4a / ogg）");
     }
-    let entries = tokio::task::spawn_blocking(move || convert::plan(&pairs, target, opts)).await?;
+    let out_dir = output.clone();
+    let entries = tokio::task::spawn_blocking(move || {
+        convert::plan(&pairs, target, opts, out_dir.as_deref())
+    })
+    .await?;
 
     let mut jobs_list = Vec::new();
     let (mut same, mut need_lossless, mut conflict, mut broken) = (0, 0, 0, 0);
@@ -110,24 +118,33 @@ pub async fn convert(args: ConvertArgs<'_>) -> Result<bool> {
         return Ok(true);
     }
 
+    let keep = match &output {
+        Some(out) => format!("原文件不动，结果输出到 {}", ui::display_dir(out)),
+        None => format!("原文件移到各扫描根目录下的 {}/", convert::CONVERTED_DIR),
+    };
     eprintln!(
-        "转换 {} 个文件 → {target}（ffmpeg: {}，并发 {jobs}）；原文件移到各扫描根目录下的 {}/",
+        "转换 {} 个文件 → {target}（ffmpeg: {}，并发 {jobs}）；{keep}",
         jobs_list.len(),
         ui::display_dir(&ffmpeg),
-        convert::CONVERTED_DIR
     );
+    let output = &output;
     let ffmpeg = &ffmpeg;
     let results: Vec<bool> = stream::iter(jobs_list)
         .map(|(root, from, to, opts)| async move {
-            match convert::convert_one(ffmpeg, target, &root, &from, &to, opts).await {
+            let backup_root = output.is_none().then_some(root.as_path());
+            match convert::convert_one(ffmpeg, target, backup_root, &from, &to, opts).await {
                 Ok(d) => {
+                    let moved = d
+                        .backup
+                        .as_ref()
+                        .map(|b| format!(" 原文件 → {}", ui::display_dir(b)))
+                        .unwrap_or_default();
                     eprintln!(
-                        "✔ {} → {}（{} → {}）原文件 → {}",
+                        "✔ {} → {}（{} → {}）{moved}",
                         ui::display_dir(&from),
                         ui::display_dir(&d.to),
                         ui::fmt_size(d.size_in),
                         ui::fmt_size(d.size_out),
-                        ui::display_dir(&d.backup)
                     );
                     true
                 }
