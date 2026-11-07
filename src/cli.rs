@@ -343,6 +343,30 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// 离线转换音频格式（需要外部 ffmpeg）：原文件移到各扫描根目录下的 .uta-converted/，新文件放在原位置（换扩展名）
+    Convert {
+        /// 文件或目录（目录递归）
+        #[arg(required = true, value_name = "PATH")]
+        paths: Vec<PathBuf>,
+        /// 目标格式：flac, alac, mp3-320, mp3-256, mp3-192, mp3-128, mp3-v0, mp3-v2, aac-256, aac-192, aac-128
+        #[arg(short = 't', long = "to", required = true, value_name = "PRESET")]
+        to: crate::convert::Target,
+        /// ffmpeg 的路径（文件或所在目录）[默认: 依次找当前目录、uta 所在目录、PATH]
+        #[arg(long, value_name = "PATH")]
+        ffmpeg: Option<PathBuf>,
+        /// flac / alac 目标：采样率高于此值时降到此值（Hz，如 44100、48000；不会升采样）
+        #[arg(long, value_name = "HZ", value_parser = clap::value_parser!(u32).range(8000..=384000))]
+        sample_rate: Option<u32>,
+        /// flac / alac 目标：位深高于此值时降到此值（16 或 24；不会升位深）
+        #[arg(long, value_name = "BITS", value_parser = clap::builder::PossibleValuesParser::new(["16", "24"]))]
+        bit_depth: Option<String>,
+        /// 只列出会转换哪些文件，不真的转换（仍要求能找到 ffmpeg）
+        #[arg(long)]
+        dry_run: bool,
+        /// 并发数 [默认: CPU 核数，最多 8]
+        #[arg(short = 'j', long, value_parser = clap::value_parser!(u16).range(1..=32))]
+        jobs: Option<u16>,
+    },
     /// 检查各音源的搜索、歌词与每个取链接口是否可用
     Doctor {
         /// 要检查的音源（逗号分隔，如 -s qq,163）[默认: 与其他命令相同，即 [defaults] source，未配置为 qq]

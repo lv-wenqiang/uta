@@ -32,10 +32,15 @@ pub fn target_path(path: &Path, ext: &str) -> Option<PathBuf> {
 
 /// `<root>/.uta-replaced/<相对路径>`；已存在时在主名后加 ` (1)`、` (2)`…
 pub fn backup_path(root: &Path, file: &Path) -> PathBuf {
+    backup_in(root, REPLACED_DIR, file)
+}
+
+/// `<root>/<dir>/<相对路径>`，重名规则同 `backup_path`（`uta convert` 用自己的目录）。
+pub fn backup_in(root: &Path, dir: &str, file: &Path) -> PathBuf {
     let rel = file
         .strip_prefix(root)
         .unwrap_or_else(|_| Path::new(file.file_name().unwrap_or_default()));
-    let base = root.join(REPLACED_DIR).join(rel);
+    let base = root.join(dir).join(rel);
     if !base.exists() {
         return base;
     }

@@ -4,6 +4,7 @@ mod breaker;
 mod cli;
 mod cmd;
 mod config;
+mod convert;
 mod doctor;
 mod download;
 mod dupes;
@@ -85,6 +86,34 @@ async fn run(cli: Cli) -> Result<bool> {
     } = &cli.command
     {
         return cmd::organize(paths, *dry_run, *json).await;
+    }
+    if let Command::Convert {
+        paths,
+        to,
+        ffmpeg,
+        sample_rate,
+        bit_depth,
+        dry_run,
+        jobs,
+    } = &cli.command
+    {
+        let jobs = jobs
+            .map(usize::from)
+            .unwrap_or_else(|| std::thread::available_parallelism().map_or(2, |n| n.get().min(8)));
+        return cmd::convert(cmd::ConvertArgs {
+            paths,
+            target: *to,
+            ffmpeg: ffmpeg.as_deref(),
+            opts: convert::Options {
+                sample_rate: *sample_rate,
+                bit_depth: bit_depth
+                    .as_deref()
+                    .map(|b| b.parse().expect("已由 clap 限定为 16 / 24")),
+            },
+            dry_run: *dry_run,
+            jobs,
+        })
+        .await;
     }
     let config = Config::load(cli.config.as_deref())?;
     let resolves = !matches!(cli.command, Command::Tag { .. });
@@ -324,7 +353,8 @@ async fn run(cli: Cli) -> Result<bool> {
         Command::Config { .. }
         | Command::Completions { .. }
         | Command::Dupes { .. }
-        | Command::Organize { .. } => {
+        | Command::Organize { .. }
+        | Command::Convert { .. } => {
             unreachable!("已在前面处理")
         }
     };

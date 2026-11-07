@@ -59,7 +59,7 @@
 3. **M3**：交互多选 + 并发下载 + 进度条 + `.lrc`。
 4. **M4**：lofty 写标签 + 内嵌封面/歌词。
 5. **M5**：musl 静态构建、`config.toml`、错误信息打磨。
-6. 之后可选：QMCv2 解密、其他音源（酷狗：免登录取链被风控，待验证）。（qimei、歌单 / 专辑 / 歌手专辑、网易云、排行榜、文件名模板、下载存档、批量输入、`uta tag`、歌手热门歌曲、`.m3u8` 播放列表、用户公开歌单、`uta upgrade`、`uta sync`、`uta dupes`、`uta album --fill`（补全本地专辑）、`uta organize`（离线按专辑归类子文件夹）、代理、熔断缓存、`--report` 已做；登录 Cookie 暂不做）
+6. 之后可选：QMCv2 解密、其他音源（酷狗：免登录取链被风控，待验证）。（qimei、歌单 / 专辑 / 歌手专辑、网易云、排行榜、文件名模板、下载存档、批量输入、`uta tag`、歌手热门歌曲、`.m3u8` 播放列表、用户公开歌单、`uta upgrade`、`uta sync`、`uta dupes`、`uta album --fill`（补全本地专辑）、`uta organize`（离线按专辑归类子文件夹）、`uta convert`（离线调用外部 ffmpeg 转 flac / alac / mp3 / aac，原文件移到 `.uta-converted/`；下载时转换待做）、代理、熔断缓存、`--report` 已做；登录 Cookie 暂不做）
 
 每完成一个里程碑：`cargo fmt`、`cargo clippy -- -D warnings`、`cargo test` 全过，并用真实关键词（如"十一月的萧邦"）实际跑一次再报告结果。
 

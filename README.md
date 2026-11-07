@@ -3,7 +3,7 @@
 [简体中文](https://docs.rs/crate/uta/latest/source/README.zh-CN.md)
 
 A command-line music search / download tool written in Rust, supporting **QQ Music** and **NetEase Cloud Music**.
-It ships as a **single static executable** — no Python, ffmpeg, or other runtime required — and prefers lossless audio.
+It ships as a **single static executable** — no Python or other runtime required (ffmpeg is only needed for the optional `uta convert`) — and prefers lossless audio.
 
 The logic is ported from `QQMusicClient` / `NeteaseMusicClient` in [musicdl](https://github.com/CharlesPikachu/musicdl),
 keeping only the "fast lossless" path.
@@ -57,6 +57,7 @@ uta upgrade ~/Music                  # upgrade mp3 / m4a / ogg to lossless in pl
 uta sync                             # sync the playlists / charts / albums / artist top songs / user playlists listed in [[sync]]
 uta dupes ~/Music                    # find duplicate songs offline and mark the version to keep (changes no files)
 uta organize ~/Music --dry-run       # offline: sort files into <artist> - <album>/ subfolders by their ALBUM tag; preview first
+uta convert ~/Music -t alac          # offline: convert with an external ffmpeg (flac / alac / mp3-320 … / aac-256); originals go to .uta-converted/
 uta --proxy socks5h://127.0.0.1:1080 search "晴天"   # use a proxy (or set [network] proxy in the config)
 uta playlist <playlist> --report r.json   # write a JSON summary of the downloads when done (- for stdout)
 ```
@@ -311,6 +312,37 @@ file's matching `.lrc` (same name, same folder) is moved along with it. No tags 
 |---|---|
 | `--dry-run` | Only show where each file would move; move nothing |
 | `--json` | Print `[{path, status, to}]` instead (`status`: `move` / `already_in` / `no_album` / `conflict` / `broken`) |
+
+### `uta convert <file or directory>... -t <PRESET>`
+
+Offline: converts local audio files with an **external ffmpeg** (not bundled). ffmpeg is looked up in `--ffmpeg`, then the current
+directory, the directory of the `uta` executable, and `PATH`; if none is found (or the build lacks the needed encoder) it prints an
+error and exits before touching anything. The new file goes next to the old one with the same name and a new extension
+(`晴天.flac` → `晴天.m4a`); the original is moved to `<scanned dir>/.uta-converted/<relative path>` (` (1)` is appended on name
+clashes), so nothing is ever deleted. Tags, embedded cover and lyrics are carried over; a sidecar `.lrc` stays where it is.
+Each file is converted to a temporary file first, so a failure leaves the original untouched. `.uta-converted/` is never scanned by
+`upgrade` / `tag` / `dupes` / `organize` / `convert`. Exit code is 1 on failures, conflicts or unreadable files.
+
+| Preset (`-t`) | Output |
+|---|---|
+| `flac` | FLAC (lossless) |
+| `alac` | Apple Lossless in `.m4a` (lossless) |
+| `mp3-320` `mp3-256` `mp3-192` `mp3-128` | MP3, constant bitrate (libmp3lame) |
+| `mp3-v0` `mp3-v2` | MP3, variable bitrate (about 245 / 190 kbps) |
+| `aac-256` `aac-192` `aac-128` | AAC-LC in `.m4a` (ffmpeg's built-in encoder) |
+
+Lossy files (mp3 / aac / ogg) are never converted to a lossless preset (skipped, not an error). Lossy → lossy is allowed with a
+warning; for the same codec (mp3 → mp3, aac → aac) a file is only re-encoded when its bitrate is above the target (to shrink it).
+Files already in the target format are skipped. If the target name is taken by another file (or by another file in the same run),
+that file is skipped rather than overwritten.
+
+| Option | Default | Description |
+|---|---|---|
+| `--ffmpeg <PATH>` | auto | ffmpeg executable (or the directory containing it) |
+| `--sample-rate <HZ>` | keep | `flac` / `alac` only: downsample when the source is higher (never upsamples) |
+| `--bit-depth <16 or 24>` | keep | `flac` / `alac` only: reduce the bit depth when the source is higher |
+| `--dry-run` | off | Only list what would be converted (still requires ffmpeg) |
+| `-j <N>` | CPU cores (max 8) | Concurrent ffmpeg processes |
 
 ### Download summary (`--report`)
 

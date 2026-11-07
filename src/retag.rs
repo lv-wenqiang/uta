@@ -73,8 +73,9 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         let e = e?;
         let ty = e.file_type()?;
         if ty.is_dir() {
-            // upgrade 移走的原文件不再处理
-            if e.file_name() != crate::upgrade::REPLACED_DIR {
+            // upgrade / convert 移走的原文件不再处理
+            let name = e.file_name();
+            if name != crate::upgrade::REPLACED_DIR && name != crate::convert::CONVERTED_DIR {
                 walk(&e.path(), out)?;
             }
         } else if ty.is_file() {
