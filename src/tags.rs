@@ -207,11 +207,21 @@ impl Target for Ilst {
     }
 }
 
-/// 补齐缺失的字段；已存在的一律不动。返回改了哪些。
+/// QQ 的 CDN 文件常自带 `track 02` 这类占位标题，按缺失处理。
+fn is_placeholder_title(title: &str) -> bool {
+    let t = title.trim();
+    let Some(prefix) = t.get(..5) else {
+        return false;
+    };
+    let n = t[5..].trim();
+    prefix.eq_ignore_ascii_case("track") && !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())
+}
+
+/// 补齐缺失的字段（含占位标题）；其余已存在的一律不动。返回改了哪些。
 pub fn apply<T: Target>(tag: &mut T, data: &TagData) -> Written {
     let mut w = Written::default();
     let song = data.song;
-    if tag.title().is_none() && !song.title.is_empty() {
+    if tag.title().is_none_or(|t| is_placeholder_title(&t)) && !song.title.is_empty() {
         tag.set_title(song.title.clone());
         w.basic = true;
     }
@@ -298,10 +308,14 @@ pub fn read_audio(path: &Path) -> Result<(FileInfo, AudioProps)> {
     let get = |v: Option<std::borrow::Cow<'_, str>>| {
         v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
     };
+    // 占位标题（`track 02`）当作没有，让调用方回落到文件名
+    let title = tag
+        .and_then(|t| get(t.title()))
+        .filter(|s| !is_placeholder_title(s));
     let p = f.properties();
     Ok((
         FileInfo {
-            title: tag.and_then(|t| get(t.title())),
+            title,
             artist: tag.and_then(|t| get(t.artist())),
             album: tag.and_then(|t| get(t.album())),
             duration: p.duration().as_secs(),
@@ -457,6 +471,16 @@ mod tests {
         assert_eq!(vc.get("LYRICS"), Some("原歌词"));
         assert_eq!(vc.get("QMQUALITY"), Some("Premium-Master"));
         assert_eq!(vc.pictures().len(), 1);
+    }
+
+    #[test]
+    fn placeholder_title_detection() {
+        for t in ["track 02", "Track 10", "track02", " TRACK 7 "] {
+            assert!(is_placeholder_title(t), "{t}");
+        }
+        for t in ["track", "Track 2 Remix", "tracking 1", "太阳之子", ""] {
+            assert!(!is_placeholder_title(t), "{t}");
+        }
     }
 
     #[test]
