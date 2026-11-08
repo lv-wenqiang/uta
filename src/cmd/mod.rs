@@ -21,7 +21,7 @@ pub use chart::chart;
 pub use collection::{Pick, playlist};
 pub use config::config;
 pub use convert::{ConvertArgs, convert};
-pub use dupes::dupes;
+pub use dupes::{DupesArgs, dupes};
 pub use get::get;
 pub use organize::organize;
 pub use search::search;

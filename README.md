@@ -55,7 +55,7 @@ uta user <profile link or user id>   # a user's public playlists → multi-selec
 uta tag ~/Music                      # fill in tags / cover / lyrics / .lrc for existing files (--dry-run shows matches only)
 uta upgrade ~/Music                  # upgrade mp3 / m4a / ogg to lossless in place (new extension); originals go to .uta-replaced/
 uta sync                             # sync the playlists / charts / albums / artist top songs / user playlists listed in [[sync]]
-uta dupes ~/Music                    # find duplicate songs offline and mark the version to keep (changes no files)
+uta dupes ~/Music                    # find duplicate songs offline and mark the version to keep (--clean moves the rest to .uta-duplicates/)
 uta organize ~/Music --dry-run       # offline: sort files into <artist> - <album>/ subfolders by their ALBUM tag; preview first
 uta convert ~/Music -t alac          # offline: convert with an external ffmpeg (flac / alac / mp3-320 … / aac-256); originals go to .uta-converted/
 uta --proxy socks5h://127.0.0.1:1080 search "晴天"   # use a proxy (or set [network] proxy in the config)
@@ -299,6 +299,15 @@ and first artist match, and whose durations are within 5s, count as the same son
 then bit depth, sample rate, bitrate and file size. `--json` prints
 `[{title, artist, files: [{path, format, bits, sample_rate, bitrate, size, duration, keep}]}]`.
 
+Quick cleanup: `--clean` moves every version that is not marked "keep" (plus its same-name `.lrc`, unless the kept file shares it) to
+`<scanned dir>/.uta-duplicates/<relative path>` (` (1)` is appended on name clashes), so nothing is lost and you can move files back by
+hand; `--delete` removes them permanently instead (asks you to type `yes`; use `-y/--yes` to skip, required when not on a terminal).
+`--dry-run` only reports how many files would go. `.uta-duplicates/` is never scanned again. `--clean` / `--delete` cannot be combined
+with `--json`.
+If a removed version sits in an album folder (it has an `ALBUM` tag and is not directly under the scanned directory) while the version to keep does not,
+the kept file (and its `.lrc`) is moved into that album folder too, so the album stays complete; a kept file that is already in some album
+folder stays where it is, and an existing file of the same name in the album folder is never overwritten.
+
 ### `uta organize <file or directory>...`
 
 Offline: sorts audio files into per-album subfolders based on their `ALBUM` tag (and `ARTIST` when present), named
@@ -312,6 +321,7 @@ file's matching `.lrc` (same name, same folder) is moved along with it. No tags 
 |---|---|
 | `--dry-run` | Only show where each file would move; move nothing |
 | `--json` | Print `[{path, status, to}]` instead (`status`: `move` / `already_in` / `no_album` / `conflict` / `broken`) |
+| `--layout <album\|apple>` | `album` (default): `<artist> - <album>/`, file name unchanged. `apple`: Apple Music style `<album artist>/<album>/[<disc>-]<track> <title>.ext` — uses the `ALBUMARTIST` tag (falls back to `ARTIST`), `Compilations/` for files flagged as compilations, `Unknown Album/` when there is no album tag, `Unknown Artist/` when there is no artist; the disc prefix appears only for multi-disc albums; **files are renamed** (title from tag, falling back to the old name). Files with neither artist nor album are still skipped |
 
 ### `uta convert <file or directory>... -t <PRESET>`
 

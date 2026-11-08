@@ -321,14 +321,26 @@ pub enum Command {
         #[arg(long, value_name = "FILE")]
         report: Option<PathBuf>,
     },
-    /// 离线查找重复歌曲（同歌名、同歌手、时长相近），列出各版本并标出建议保留的；不改动文件
+    /// 离线查找重复歌曲（同歌名、同歌手、时长相近），列出各版本并标出建议保留的；默认不改动文件
     Dupes {
         /// 文件或目录（目录递归）
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<PathBuf>,
         /// 只输出 JSON
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["clean", "delete"])]
         json: bool,
+        /// 快捷清理：把每组里非建议保留的版本（连同同名 .lrc）移到各扫描根目录下的 .uta-duplicates/；被清理的在专辑文件夹里时，保留版本会搬进该专辑文件夹
+        #[arg(long, conflicts_with = "delete")]
+        clean: bool,
+        /// 快捷清理：直接永久删除非建议保留的版本（交互环境下要输入 yes 确认）
+        #[arg(long)]
+        delete: bool,
+        /// 与 --clean / --delete 合用：只显示会清理多少，不真的动文件
+        #[arg(long)]
+        dry_run: bool,
+        /// 与 --delete 合用：跳过确认
+        #[arg(short = 'y', long, requires = "delete")]
+        yes: bool,
     },
     /// 离线按专辑标签把音频文件归类到子文件夹（目录本身为归类根，单个文件以所在目录为根）；
     /// 没有专辑标签的、目标已存在的跳过，不覆盖、不改标签
@@ -342,6 +354,9 @@ pub enum Command {
         /// 只输出 JSON
         #[arg(long)]
         json: bool,
+        /// 目录结构：album（`歌手 - 专辑/`，默认）或 apple（`专辑艺人/专辑/01 歌名.ext`，会重命名文件）
+        #[arg(long, value_enum, default_value_t)]
+        layout: crate::organize::Layout,
     },
     /// 离线转换音频格式（需要外部 ffmpeg）：默认原文件移到各扫描根目录下的 .uta-converted/，新文件放在原位置（换扩展名）；
     /// 指定 --output 时原文件不动，结果按相对路径输出到该目录

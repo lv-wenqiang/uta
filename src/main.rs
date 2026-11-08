@@ -76,16 +76,33 @@ async fn run(cli: Cli) -> Result<bool> {
         return Ok(true);
     }
     // 查重、按专辑归类都是纯本地操作：不需要配置与网络
-    if let Command::Dupes { paths, json } = &cli.command {
-        return cmd::dupes(paths, *json).await;
+    if let Command::Dupes {
+        paths,
+        json,
+        clean,
+        delete,
+        dry_run,
+        yes,
+    } = &cli.command
+    {
+        return cmd::dupes(cmd::DupesArgs {
+            paths,
+            json: *json,
+            clean: *clean,
+            delete: *delete,
+            dry_run: *dry_run,
+            yes: *yes,
+        })
+        .await;
     }
     if let Command::Organize {
         paths,
         dry_run,
         json,
+        layout,
     } = &cli.command
     {
-        return cmd::organize(paths, *dry_run, *json).await;
+        return cmd::organize(paths, *dry_run, *json, *layout).await;
     }
     if let Command::Convert {
         paths,

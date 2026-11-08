@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use serde::Serialize;
 
-use crate::organize::{self, Entry};
+use crate::organize::{self, Entry, Layout};
 use crate::retag;
 use crate::ui;
 use crate::upgrade;
@@ -32,12 +32,17 @@ fn status_of(e: &Entry) -> &'static str {
     }
 }
 
-pub async fn organize(paths: &[PathBuf], dry_run: bool, json: bool) -> Result<bool> {
+pub async fn organize(
+    paths: &[PathBuf],
+    dry_run: bool,
+    json: bool,
+    layout: Layout,
+) -> Result<bool> {
     let pairs = retag::with_roots(paths)?;
     if pairs.is_empty() {
         anyhow::bail!("没有找到音频文件（支持 flac / mp3 / m4a / ogg）");
     }
-    let entries = tokio::task::spawn_blocking(move || organize::plan(pairs)).await?;
+    let entries = tokio::task::spawn_blocking(move || organize::plan(pairs, layout)).await?;
 
     if json {
         let out: Vec<JsonEntry> = entries

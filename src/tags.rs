@@ -282,6 +282,13 @@ pub struct FileInfo {
     pub title: Option<String>,
     pub artist: Option<String>,
     pub album: Option<String>,
+    /// 专辑艺人（`uta organize --layout apple` 用）
+    pub album_artist: Option<String>,
+    pub track: Option<u32>,
+    pub disc: Option<u32>,
+    pub discs: Option<u32>,
+    /// 合辑标记
+    pub compilation: bool,
     /// 时长（秒），未知为 0
     pub duration: u64,
 }
@@ -318,6 +325,17 @@ pub fn read_audio(path: &Path) -> Result<(FileInfo, AudioProps)> {
             title,
             artist: tag.and_then(|t| get(t.artist())),
             album: tag.and_then(|t| get(t.album())),
+            album_artist: tag.and_then(|t| {
+                get(t
+                    .get_string(lofty::tag::ItemKey::AlbumArtist)
+                    .map(Into::into))
+            }),
+            track: tag.and_then(|t| t.track()),
+            disc: tag.and_then(|t| t.disk()),
+            discs: tag.and_then(|t| t.disk_total()),
+            compilation: tag
+                .and_then(|t| t.get_string(lofty::tag::ItemKey::FlagCompilation))
+                .is_some_and(|v| v.trim() == "1"),
             duration: p.duration().as_secs(),
         },
         AudioProps {

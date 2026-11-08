@@ -75,7 +75,10 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         if ty.is_dir() {
             // upgrade / convert 移走的原文件不再处理
             let name = e.file_name();
-            if name != crate::upgrade::REPLACED_DIR && name != crate::convert::CONVERTED_DIR {
+            if name != crate::upgrade::REPLACED_DIR
+                && name != crate::convert::CONVERTED_DIR
+                && name != crate::dupes::DUPLICATES_DIR
+            {
                 walk(&e.path(), out)?;
             }
         } else if ty.is_file() {
@@ -380,6 +383,7 @@ mod tests {
             artist: None,
             album: None,
             duration: 269,
+            ..Default::default()
         };
         assert_eq!(
             query_for(&p("x - 周杰伦.flac"), &info),

@@ -10,11 +10,16 @@ use serde::Serialize;
 use crate::retag;
 use crate::tags;
 
+/// `uta dupes --clean` 把多余版本移到的目录（各扫描根目录下）。
+pub const DUPLICATES_DIR: &str = ".uta-duplicates";
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Track {
     pub path: PathBuf,
     pub title: String,
     pub artist: String,
+    /// 专辑标签，没有为空
+    pub album: String,
     /// 秒，未知为 0
     pub duration: u64,
     /// 小写扩展名
@@ -138,6 +143,25 @@ pub fn groups(tracks: Vec<Track>) -> Vec<Vec<Track>> {
     out
 }
 
+/// 文件所在的专辑文件夹：有专辑标签，且不直接放在扫描根目录下。
+pub fn album_dir_of(t: &Track, root: &Path) -> Option<PathBuf> {
+    let parent = t.path.parent()?;
+    (!t.album.is_empty() && parent != root).then(|| parent.to_path_buf())
+}
+
+/// 清理一组重复时，保留版本该搬去哪：被清理的版本里（按推荐顺序）第一个在专辑文件夹中的，
+/// 其文件夹就是去处。保留版本本身已在某个专辑文件夹里、或已经在去处，则不动。
+pub fn keeper_destination(group: &[Track], root_of: impl Fn(&Track) -> PathBuf) -> Option<PathBuf> {
+    let keep = group.first()?;
+    if album_dir_of(keep, &root_of(keep)).is_some() {
+        return None;
+    }
+    let dest = group[1..]
+        .iter()
+        .find_map(|t| album_dir_of(t, &root_of(t)))?;
+    (keep.path.parent() != Some(dest.as_path())).then_some(dest)
+}
+
 fn read_track(path: &Path) -> anyhow::Result<Track> {
     let (info, props) = tags::read_audio(path)?;
     let (title, artist) = retag::query_for(path, &info);
@@ -145,6 +169,7 @@ fn read_track(path: &Path) -> anyhow::Result<Track> {
         path: path.to_path_buf(),
         title,
         artist: artist.unwrap_or_default(),
+        album: info.album.unwrap_or_default().trim().to_string(),
         duration: info.duration,
         format: path
             .extension()
@@ -192,6 +217,7 @@ mod tests {
             path: path.into(),
             title: title.into(),
             artist: artist.into(),
+            album: String::new(),
             duration: dur,
             format: format.into(),
             bits,
@@ -295,5 +321,60 @@ mod tests {
         assert!(tracks.is_empty());
         assert_eq!(broken, 1);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn keeper_goes_to_album_folder() {
+        let root = || PathBuf::from("/m");
+        let mut keep = t(
+            "/m/Song.flac",
+            "Song",
+            "Me",
+            200,
+            "flac",
+            Some(16),
+            None,
+            30,
+        );
+        let mut dup = t(
+            "/m/Me - Album/Song.mp3",
+            "Song",
+            "Me",
+            200,
+            "mp3",
+            None,
+            Some(320),
+            10,
+        );
+        dup.album = "Album".into();
+        // 被清理的在专辑里 → 保留版本搬过去
+        let g = vec![keep.clone(), dup.clone()];
+        assert_eq!(
+            keeper_destination(&g, |_| root()),
+            Some(PathBuf::from("/m/Me - Album"))
+        );
+        // 被清理的不在专辑里（无专辑标签 / 直接放在根目录）→ 不动
+        dup.album.clear();
+        assert_eq!(
+            keeper_destination(&[keep.clone(), dup.clone()], |_| root()),
+            None
+        );
+        dup.album = "Album".into();
+        dup.path = "/m/Song.mp3".into();
+        assert_eq!(
+            keeper_destination(&[keep.clone(), dup.clone()], |_| root()),
+            None
+        );
+        // 保留版本自己已在专辑文件夹里 → 不动
+        dup.path = "/m/Me - Album/Song.mp3".into();
+        keep.path = "/m/Other/Song.flac".into();
+        keep.album = "Other".into();
+        assert_eq!(
+            keeper_destination(&[keep.clone(), dup.clone()], |_| root()),
+            None
+        );
+        // 已在同一文件夹 → 不动
+        keep.path = "/m/Me - Album/Song.flac".into();
+        assert_eq!(keeper_destination(&[keep, dup], |_| root()), None);
     }
 }
