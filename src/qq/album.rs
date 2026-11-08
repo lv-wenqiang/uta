@@ -26,7 +26,11 @@ const MAX_PAGES: u32 = 50;
 /// 专辑搜索结果的一项（`item_album`）。
 pub fn album_hit_from_item(item: &Value) -> Option<AlbumHit> {
     let s = |k: &str| item.get(k).and_then(Value::as_str).map(clean_text);
-    let mid = s("albummid").filter(|m| !m.is_empty())?;
+    // 兼容 Mobile 的 item_album（albummid / name / song_num / publish_date）与
+    // Desktop 的 album.list（albumMID / albumName / song_count / publicTime）
+    let mid = s("albumMID")
+        .or_else(|| s("albummid"))
+        .filter(|m| !m.is_empty())?;
     let singer = item
         .get("singer_list")
         .and_then(Value::as_array)
@@ -42,10 +46,16 @@ pub fn album_hit_from_item(item: &Value) -> Option<AlbumHit> {
         .unwrap_or_default();
     Some(AlbumHit {
         id: mid,
-        name: s("name").unwrap_or_default(),
+        name: s("albumName").or_else(|| s("name")).unwrap_or_default(),
         singer,
-        song_num: item.get("song_num").and_then(Value::as_u64).unwrap_or(0),
-        publish_date: s("publish_date").unwrap_or_default(),
+        song_num: item
+            .get("song_count")
+            .or_else(|| item.get("song_num"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        publish_date: s("publicTime")
+            .or_else(|| s("publish_date"))
+            .unwrap_or_default(),
     })
 }
 

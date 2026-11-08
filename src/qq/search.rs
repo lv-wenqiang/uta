@@ -14,6 +14,7 @@ use crate::model::{Song, SourceKind};
 
 const MODULE: &str = "music.search.SearchCgiService";
 const METHOD: &str = "DoSearchForQQMusicMobile";
+const METHOD_DESKTOP: &str = "DoSearchForQQMusicDesktop";
 /// 每页条数（与 Python 版 search_size_per_page 默认值一致）。
 pub const PAGE_SIZE: usize = 10;
 /// 接口偶发返回 code=0 但 item_song 为空，需重试。
@@ -144,12 +145,20 @@ impl SearchType {
         }
     }
 
+    /// 实测（2026-11-08）Mobile 的 search_type=1 / 2 固定返回 code=2001，歌手与专辑改走 Desktop。
+    fn method(self) -> &'static str {
+        match self {
+            SearchType::Singer | SearchType::Album => METHOD_DESKTOP,
+            SearchType::Song | SearchType::Playlist => METHOD,
+        }
+    }
+
     fn items_key(self) -> &'static str {
         match self {
             SearchType::Song => "item_song",
-            // 实测歌手结果不在 item_singer，而在 body.singer
-            SearchType::Singer => "singer",
-            SearchType::Album => "item_album",
+            // Desktop：结果在 body.singer.list / body.album.list
+            SearchType::Singer => "singer/list",
+            SearchType::Album => "album/list",
             SearchType::Playlist => "item_songlist",
         }
     }
@@ -182,7 +191,7 @@ pub async fn search_page(
         });
         let qimei36 = session.qimei36().await;
         let node = session
-            .call(&qimei36, "11", MODULE, METHOD, param)
+            .call(&qimei36, "11", MODULE, ty.method(), param)
             .await
             .with_context(|| format!("搜索第 {page_num} 页失败"))?;
         let items = parse_items(&node, ty);
@@ -336,8 +345,13 @@ mod tests {
             ["a", "b"]
         );
         assert!(parse_items(&json!({}), SearchType::Song).is_empty());
-        let albums = json!({"data": {"body": {"item_album": [{"albummid": "x"}]}}});
+        let albums = json!({"data": {"body": {"album": {"list": [{"albumMID": "x"}]}}}});
         assert_eq!(parse_items(&albums, SearchType::Album).len(), 1);
+        let singers = json!({"data": {"body": {"singer": {"list": [{"singerMID": "y"}]}}}});
+        assert_eq!(parse_items(&singers, SearchType::Singer).len(), 1);
+        assert_eq!(SearchType::Singer.method(), METHOD_DESKTOP);
+        assert_eq!(SearchType::Album.method(), METHOD_DESKTOP);
+        assert_eq!(SearchType::Song.method(), METHOD);
         let lists = json!({"data": {"body": {"item_songlist": [{"dissid": "1"}]}}});
         assert_eq!(parse_items(&lists, SearchType::Playlist).len(), 1);
     }
