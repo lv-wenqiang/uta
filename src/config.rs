@@ -171,6 +171,14 @@ pub struct Defaults {
     pub m3u: Option<bool>,
     /// 每次下载后把汇总写成 JSON 的文件（支持 `~/` 开头，`-` 为标准输出）；不配置则不写
     pub report: Option<String>,
+    /// 下载后转换格式的预设（同 `uta convert -t`）；不配置则不转换
+    pub convert: Option<String>,
+    /// `convert` 用的 ffmpeg 路径（文件或所在目录，支持 `~/` 开头）
+    pub ffmpeg: Option<String>,
+    /// `convert` 为 flac / alac 时降到的采样率（Hz），只降不升
+    pub convert_sample_rate: Option<u32>,
+    /// `convert` 为 flac / alac 时降到的位深（16 / 24），只降不升
+    pub convert_bit_depth: Option<u8>,
 }
 
 fn one_or_many<'de, D>(d: D) -> std::result::Result<Option<Vec<SourceKind>>, D::Error>

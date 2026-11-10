@@ -327,7 +327,7 @@ async fn run(cli: Cli) -> Result<bool> {
             dry_run,
             report,
         } => {
-            // 升级只要无损；不用命名模板，存档照常记录
+            // 升级只要无损；不用命名模板，存档照常记录；不做下载后转换（目标路径由原文件决定）
             let common = cli::CommonArgs {
                 source: source.clone(),
                 lossless: true,
@@ -336,6 +336,7 @@ async fn run(cli: Cli) -> Result<bool> {
                 jobs: *jobs,
                 download_jobs: *download_jobs,
                 report: report.clone(),
+                no_convert: true,
                 ..Default::default()
             };
             let settings = common.settings(&defaults)?;

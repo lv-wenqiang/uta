@@ -104,15 +104,7 @@ pub async fn download_to(
     settings: &Settings,
 ) -> Result<Vec<Outcome>> {
     let client = crate::net::download_client(&sources.proxy)?;
-    let download = download_all(
-        &client,
-        sources,
-        covers,
-        settings.archive.as_deref(),
-        items,
-        paths,
-        settings.download_jobs,
-    );
+    let download = download_all(&client, sources, covers, settings, items, paths);
     tokio::select! {
         r = download => r,
         _ = tokio::signal::ctrl_c() => {
@@ -141,6 +133,25 @@ pub async fn download_and_report(
 ) -> Result<bool> {
     let covers = CoverCache::default();
     let paths = plan_paths(items, &settings.output, &settings.naming);
+    if let Some(c) = &settings.convert {
+        let limit: Vec<String> = [
+            c.opts.bit_depth.map(|b| format!("{b}bit")),
+            c.opts.sample_rate.map(|r| format!("{r}Hz")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let limit = if limit.is_empty() {
+            String::new()
+        } else {
+            format!("，最高 {}", limit.join(" / "))
+        };
+        eprintln!(
+            "下载后转换为 {}{limit}（ffmpeg: {}），转换成功后不保留原文件",
+            c.target,
+            ui::display_dir(&c.ffmpeg)
+        );
+    }
     let outcomes = download_to(sources, &covers, items, &paths, settings).await?;
     if folder_cover {
         let written =

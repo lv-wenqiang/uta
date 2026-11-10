@@ -78,6 +78,23 @@ pub struct CommonArgs {
     /// 运行结束时把下载汇总写成 JSON（- 为标准输出）[默认: 配置 [defaults] report，未配置则不写]
     #[arg(long, value_name = "FILE")]
     pub report: Option<PathBuf>,
+    /// 下载后用外部 ffmpeg 转换格式，转换成功后不保留原文件；预设同 uta convert -t：
+    /// flac, alac, mp3-320, mp3-256, mp3-192, mp3-128, mp3-v0, mp3-v2, aac-256, aac-192, aac-128
+    /// [默认: 配置 [defaults] convert，未配置则不转换]
+    #[arg(long, value_name = "PRESET", conflicts_with = "no_convert")]
+    pub convert: Option<crate::convert::Target>,
+    /// 本次不转换（忽略配置里的 convert）
+    #[arg(long)]
+    pub no_convert: bool,
+    /// --convert 用的 ffmpeg（文件或所在目录）[默认: 配置 [defaults] ffmpeg，否则依次找当前目录、uta 所在目录、PATH]
+    #[arg(long, value_name = "PATH")]
+    pub ffmpeg: Option<PathBuf>,
+    /// --convert 为 flac / alac 时：采样率高于此值就降到此值（Hz，如 44100；不会升采样）[默认: 配置 [defaults] convert_sample_rate]
+    #[arg(long, value_name = "HZ", value_parser = clap::value_parser!(u32).range(8000..=384000))]
+    pub sample_rate: Option<u32>,
+    /// --convert 为 flac / alac 时：位深高于此值就降到此值（16 或 24；不会升位深）[默认: 配置 [defaults] convert_bit_depth]
+    #[arg(long, value_name = "BITS", value_parser = clap::builder::PossibleValuesParser::new(["16", "24"]))]
+    pub bit_depth: Option<String>,
 }
 
 /// 合并命令行、配置文件 `[defaults]`、内置默认值后的最终设置。
@@ -97,6 +114,8 @@ pub struct Settings {
     pub m3u: bool,
     /// 只统计要下载的新歌，不解析、不下载（`uta sync --dry-run`）
     pub dry_run: bool,
+    /// 下载后转换格式（`--convert`）
+    pub convert: Option<crate::convert::OnDownload>,
 }
 
 #[derive(Subcommand)]
@@ -475,7 +494,56 @@ impl CommonArgs {
             .transpose()?,
             m3u: d.m3u.unwrap_or(false),
             dry_run: false,
+            convert: self.on_download(d)?,
         })
+    }
+
+    /// 下载后转换：命令行 `--convert` > 配置 `convert`；启用时立即确认 ffmpeg 可用。
+    fn on_download(&self, d: &Defaults) -> Result<Option<crate::convert::OnDownload>> {
+        let explicit_opts = self.sample_rate.is_some() || self.bit_depth.is_some();
+        if explicit_opts && (self.no_convert || (self.convert.is_none() && d.convert.is_none())) {
+            anyhow::bail!("--sample-rate / --bit-depth 需要与 --convert（或配置 convert）一起用");
+        }
+        let target = match (&self.convert, &d.convert) {
+            _ if self.no_convert => return Ok(None),
+            (Some(t), _) => *t,
+            (None, Some(t)) => t
+                .parse()
+                .map_err(|e: String| anyhow::anyhow!("配置 [defaults] convert：{e}"))?,
+            (None, None) => return Ok(None),
+        };
+        let ffmpeg = self
+            .ffmpeg
+            .clone()
+            .or_else(|| d.ffmpeg.as_deref().map(expand_home));
+        let bit_depth = match &self.bit_depth {
+            Some(b) => Some(b.parse().expect("已由 clap 限定为 16 / 24")),
+            None => match d.convert_bit_depth {
+                None | Some(16 | 24) => d.convert_bit_depth,
+                Some(b) => {
+                    anyhow::bail!("配置 [defaults] convert_bit_depth 只能是 16 或 24，现在是 {b}")
+                }
+            },
+        };
+        let sample_rate = self.sample_rate.or(d.convert_sample_rate);
+        if let Some(r) = sample_rate
+            && !(8000..=384000).contains(&r)
+        {
+            anyhow::bail!("配置 [defaults] convert_sample_rate 超出范围（8000–384000）：{r}");
+        }
+        // 配置里的降采样只对无损目标生效；命令行显式给了才在有损目标上报错
+        let opts = crate::convert::Options {
+            sample_rate,
+            bit_depth,
+        };
+        let opts = if target.lossless() || explicit_opts {
+            opts
+        } else {
+            crate::convert::Options::default()
+        };
+        crate::convert::OnDownload::new(target, opts, ffmpeg.as_deref())
+            .map(Some)
+            .context("--convert")
     }
 
     /// 命令行 `--name` 同时用于单曲与带曲序的歌；配置文件可分别指定。
@@ -860,6 +928,10 @@ mod tests {
             archive: None,
             m3u: Some(true),
             report: None,
+            convert: None,
+            ffmpeg: None,
+            convert_sample_rate: None,
+            convert_bit_depth: None,
         };
         let s = get_args(&[]).settings(&d).unwrap();
         assert!(s.m3u);
@@ -933,5 +1005,60 @@ mod tests {
         };
         assert!(get_args(&["--lossless"]).settings(&d).is_err());
         assert!(get_args(&["--lossless", "-q", "sq"]).settings(&d).is_ok());
+    }
+
+    #[test]
+    fn convert_settings() {
+        let d = Defaults::default();
+        assert!(get_args(&[]).settings(&d).unwrap().convert.is_none());
+        assert_eq!(
+            get_args(&["--convert", "ALAC"]).convert,
+            Some(crate::convert::Target::Alac)
+        );
+        assert!(Cli::try_parse_from(["uta", "get", "m", "--convert", "wav"]).is_err());
+        assert!(
+            Cli::try_parse_from(["uta", "get", "m", "--convert", "flac", "--no-convert"]).is_err()
+        );
+        // 指定的 ffmpeg 不存在：在下载前就报错
+        let missing = std::env::temp_dir().join("uta-no-such-ffmpeg-dir");
+        let m = missing.display().to_string();
+        assert!(
+            get_args(&["--convert", "flac", "--ffmpeg", &m])
+                .settings(&d)
+                .is_err()
+        );
+        // 配置里的预设写错会报错；--no-convert 时不看配置
+        let bad = Defaults {
+            convert: Some("wav".into()),
+            ..Defaults::default()
+        };
+        let err = get_args(&[]).settings(&bad).unwrap_err();
+        assert!(format!("{err:#}").contains("[defaults] convert"));
+        assert!(
+            get_args(&["--no-convert"])
+                .settings(&bad)
+                .unwrap()
+                .convert
+                .is_none()
+        );
+        // 降采样参数离开 --convert 没有意义
+        assert!(get_args(&["--bit-depth", "16"]).settings(&d).is_err());
+        assert!(
+            get_args(&["--sample-rate", "44100", "--no-convert"])
+                .settings(&d)
+                .is_err()
+        );
+        assert!(
+            Cli::try_parse_from(["uta", "get", "m", "--convert", "flac", "--bit-depth", "20"])
+                .is_err()
+        );
+        let bad_bits = Defaults {
+            convert: Some("flac".into()),
+            ffmpeg: Some(m.clone()),
+            convert_bit_depth: Some(20),
+            ..Defaults::default()
+        };
+        let err = get_args(&[]).settings(&bad_bits).unwrap_err();
+        assert!(format!("{err:#}").contains("convert_bit_depth"));
     }
 }

@@ -143,6 +143,22 @@ Shared by `search`, `get`, `playlist`, `album`, `artist`, `chart` and `user`. Wh
 | `--archive <FILE>` | none | Download archive: skip songs in it and record new downloads |
 | `--no-archive` | off | Don't use the download archive for this run (overrides the config) |
 | `--report <FILE>` | none | Write a JSON summary of the run (`-` for stdout; tables then go to stderr); ignored with `--json`. See "Download summary" |
+| `--convert <PRESET>` | none | Convert each track right after it is downloaded and tagged, with an external ffmpeg (same presets as `uta convert -t`, e.g. `alac`, `mp3-320`). See below |
+| `--no-convert` | off | Don't convert in this run (overrides `convert` in the config) |
+| `--ffmpeg <PATH>` | auto | ffmpeg for `--convert` (file or directory); same lookup as `uta convert` |
+| `--sample-rate <HZ>` | keep | With `--convert flac` / `alac`: downsample when the download is higher (never upsamples) |
+| `--bit-depth <16 or 24>` | keep | With `--convert flac` / `alac`: reduce the bit depth when the download is higher |
+
+With `--convert`, ffmpeg is located and checked before anything is resolved or downloaded. Each track is converted once it has
+been downloaded and tagged; on success the downloaded file is deleted and only the converted one is kept (same name, new extension;
+tags, cover and lyrics are carried over, the `.lrc` is unchanged). Conversion follows the same rules as `uta convert`: a track
+already in the target format, or a lossy download with a lossless target, is kept as it is (the line says why); an existing file at
+the target name is never overwritten. If ffmpeg fails, the downloaded file is kept and the track counts as failed (convert it later
+with `uta convert`). A track is skipped when either the downloaded name or the converted name already exists, so existing files are
+never converted. With `--sample-rate` / `--bit-depth`, a FLAC download above the limit is re-encoded in place (e.g.
+`-q master --convert flac --bit-depth 16 --sample-rate 44100` turns a ~170 MB master into a ~30 MB CD-quality FLAC); one already
+within the limit is kept. These two only work together with `--convert` to a lossless preset. At most one ffmpeg per CPU core (max 8) runs at a time. `uta sync` uses `convert` from the config; `uta upgrade`
+never converts.
 
 ### `uta search <keyword>`
 
@@ -418,7 +434,9 @@ Third-party endpoint URLs are **only** read from the config file and are never c
   official endpoint is used, which gives 320k for free tracks and nothing for paid ones when not logged in.
 - `[network]`: `proxy` (same as `--proxy`).
 - `[[sync]]`: subscriptions for `uta sync`, see above.
-- `[defaults]`: default `source`, `output`, `max_quality`, `jobs`, `download_jobs`, `name`, `album_name`, `archive`, `m3u`, `report`.
+- `[defaults]`: default `source`, `output`, `max_quality`, `jobs`, `download_jobs`, `name`, `album_name`, `archive`, `m3u`, `report`,
+  `convert` (a `--convert` preset), `ffmpeg` (path used by `convert`), `convert_sample_rate` / `convert_bit_depth` (like
+  `--sample-rate` / `--bit-depth`; ignored when the preset is lossy).
   `source = "163"` makes NetEase the default; `source = ["qq", "163"]` makes `search` use both (other commands use the first).
   Priority: command line > config file > built-in defaults.
 

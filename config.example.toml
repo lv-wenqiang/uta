@@ -65,6 +65,14 @@ url = "https://api.bugpk.com/api/163_music"
 # m3u = true
 # 每次下载后把汇总（成功 / 跳过 / 失败 / 解析不到 / 存档跳过）写成 JSON；"-" 为标准输出。命令行 --report 优先。
 # report = "~/.local/share/uta/last-report.json"
+# 下载后用外部 ffmpeg 转换格式（预设同 uta convert -t：flac / alac / mp3-320 / aac-256 等），转换成功后不保留原文件；
+# 命令行 --convert 优先，--no-convert 本次不转换。uta upgrade 不转换。
+# convert = "alac"
+# ffmpeg 路径（文件或所在目录）；不配置则依次找当前目录、uta 所在目录、PATH
+# ffmpeg = "/usr/bin/ffmpeg"
+# convert 为 flac / alac 时，采样率 / 位深高于此值就降下来（只降不升；有损预设忽略）。命令行 --sample-rate / --bit-depth 优先。
+# convert_sample_rate = 44100
+# convert_bit_depth = 16
 
 # uta sync 的订阅：每条等同于对应命令加 -y，只下载存档里没有的新歌。
 # 必须使用下载存档；未配置 [defaults] archive 时用 ~/.local/share/uta/archive.txt。

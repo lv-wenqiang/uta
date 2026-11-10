@@ -6,6 +6,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::str::FromStr;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 
@@ -342,20 +343,12 @@ fn plan_one(
     opts: Options,
     output: Option<&Path>,
 ) -> Entry {
-    let broken = || Entry::Broken {
-        path: file.to_path_buf(),
+    let Some((codec, verdict, eff)) = inspect(file, target, opts) else {
+        return Entry::Broken {
+            path: file.to_path_buf(),
+        };
     };
-    let Ok((_, props)) = tags::read_audio(file) else {
-        return broken();
-    };
-    let is_m4a = file
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("m4a"));
-    let Some(codec) = codec_of(file, is_m4a && is_alac(file)) else {
-        return broken();
-    };
-    let eff = opts.effective(target, props.bits, props.sample_rate);
-    match judge(codec, props.bitrate, target, eff) {
+    match verdict {
         Verdict::Same => Entry::Same {
             path: file.to_path_buf(),
             codec,
@@ -373,6 +366,18 @@ fn plan_one(
             opts: eff,
         },
     }
+}
+
+/// 读出文件的编码与音频属性，判断它对目标格式该怎么处理；返回 (编码, 结论, 实际生效的选项)。
+/// 无法解析返回 None。
+pub fn inspect(file: &Path, target: Target, opts: Options) -> Option<(Codec, Verdict, Options)> {
+    let (_, props) = tags::read_audio(file).ok()?;
+    let is_m4a = file
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("m4a"));
+    let codec = codec_of(file, is_m4a && is_alac(file))?;
+    let eff = opts.effective(target, props.bits, props.sample_rate);
+    Some((codec, judge(codec, props.bitrate, target, eff), eff))
 }
 
 /// 批量规划：(扫描根, 文件) → 结论，与输入同序。同步函数（读标签），调用方放到 spawn_blocking。
@@ -632,6 +637,84 @@ pub async fn convert_one(
         size_in,
         size_out,
     })
+}
+
+/// 下载后转换（`--convert`）：创建时已确认 ffmpeg 可用；同时运行的 ffmpeg 不超过 CPU 核数（最多 8）。
+#[derive(Debug, Clone)]
+pub struct OnDownload {
+    pub target: Target,
+    pub ffmpeg: PathBuf,
+    /// 降采样率 / 位深（只用于 flac / alac，只降不升）
+    pub opts: Options,
+    slots: Arc<tokio::sync::Semaphore>,
+}
+
+/// 一首下载完成后的转换结果。
+#[derive(Debug)]
+pub enum AfterDownload {
+    /// 已转换为这个文件（下载的原文件已删除）
+    Converted(PathBuf),
+    /// 没有转换（原因），保留下载的原文件
+    Kept(String),
+}
+
+impl OnDownload {
+    /// 找到 ffmpeg 并确认它带目标编码器；找不到就报错（在下载任何东西之前）。
+    pub fn new(target: Target, opts: Options, ffmpeg: Option<&Path>) -> Result<Self> {
+        if !opts.is_empty() && !target.lossless() {
+            bail!("--sample-rate / --bit-depth 只用于 flac / alac 目标");
+        }
+        let ffmpeg = find_ffmpeg(ffmpeg)?;
+        check_ffmpeg(&ffmpeg, target)?;
+        let n = std::thread::available_parallelism().map_or(2, |n| n.get().min(8));
+        Ok(Self {
+            target,
+            ffmpeg,
+            opts,
+            slots: Arc::new(tokio::sync::Semaphore::new(n)),
+        })
+    }
+
+    /// 转换后的文件路径（只换扩展名）。
+    pub fn target_path(&self, path: &Path) -> PathBuf {
+        path.with_extension(self.target.ext())
+    }
+
+    /// 转换刚下载好的文件，成功后删除原文件。已是目标格式、有损不转无损、目标位置已有文件时不转换。
+    /// 转换失败时原文件保留不动。
+    pub async fn run(&self, from: &Path) -> Result<AfterDownload> {
+        let (target, opts) = (self.target, self.opts);
+        let file = from.to_path_buf();
+        let judged = tokio::task::spawn_blocking(move || inspect(&file, target, opts)).await?;
+        let Some((codec, verdict, opts)) = judged else {
+            bail!("无法解析下载的音频文件");
+        };
+        match verdict {
+            Verdict::Same => return Ok(AfterDownload::Kept(format!("已是 {}", codec.name()))),
+            Verdict::NeedLossless => {
+                return Ok(AfterDownload::Kept(format!(
+                    "{} 是有损格式，不转无损",
+                    codec.name()
+                )));
+            }
+            Verdict::Convert { .. } => {}
+        }
+        let to = self.target_path(from);
+        if to != from && to.exists() {
+            return Ok(AfterDownload::Kept(format!(
+                "{} 已存在，不覆盖",
+                to.file_name().unwrap_or_default().to_string_lossy()
+            )));
+        }
+        let _slot = self.slots.acquire().await.context("转换已取消")?;
+        convert_one(&self.ffmpeg, target, None, from, &to, opts).await?;
+        if to != from
+            && let Err(e) = std::fs::remove_file(from)
+        {
+            tracing::warn!("无法删除转换前的文件 {}: {e}", from.display());
+        }
+        Ok(AfterDownload::Converted(to))
+    }
 }
 
 #[cfg(test)]
@@ -929,5 +1012,102 @@ mod tests {
             target_path(Path::new("/x"), f, Target::Flac, Some(out)),
             Path::new("/o/晴天.flac")
         );
+    }
+
+    #[test]
+    fn on_download_target_path_keeps_dots_in_stem() {
+        let c = OnDownload {
+            target: Target::Alac,
+            ffmpeg: PathBuf::from("ffmpeg"),
+            opts: Options::default(),
+            slots: Arc::new(tokio::sync::Semaphore::new(1)),
+        };
+        assert_eq!(
+            c.target_path(Path::new("/m/Mr. Brightside - The Killers.flac")),
+            Path::new("/m/Mr. Brightside - The Killers.m4a")
+        );
+    }
+
+    /// 需要本机有 ffmpeg（带 alac / libmp3lame）：`cargo test -- --ignored on_download_real`
+    #[tokio::test]
+    #[ignore]
+    async fn on_download_real_ffmpeg() {
+        let d = tmpdir("ondl");
+        let ffmpeg = find_ffmpeg(None).unwrap();
+        let make = |name: &str, extra: &[&str]| {
+            let out = d.join(name);
+            let st = std::process::Command::new(&ffmpeg)
+                .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i"])
+                .arg("sine=frequency=440:duration=1")
+                .args(extra)
+                .arg(&out)
+                .status()
+                .unwrap();
+            assert!(st.success());
+            out
+        };
+        let flac = make("a - b.flac", &[]);
+        let mp3 = make("c.mp3", &["-b:a", "128k"]);
+
+        let alac = OnDownload::new(Target::Alac, Options::default(), Some(&ffmpeg)).unwrap();
+        match alac.run(&flac).await.unwrap() {
+            AfterDownload::Converted(to) => {
+                assert_eq!(to, d.join("a - b.m4a"));
+                assert!(to.exists() && !flac.exists());
+                assert!(is_alac(&to));
+            }
+            other => panic!("{other:?}"),
+        }
+        // 有损不转无损，原文件保留
+        assert!(matches!(
+            alac.run(&mp3).await.unwrap(),
+            AfterDownload::Kept(_)
+        ));
+        assert!(mp3.exists());
+        // 同编码且码率不高于目标：不重新编码
+        let mp3_320 =
+            OnDownload::new(Target::Mp3Cbr(320), Options::default(), Some(&ffmpeg)).unwrap();
+        assert!(matches!(
+            mp3_320.run(&mp3).await.unwrap(),
+            AfterDownload::Kept(_)
+        ));
+        // 目标位置已有文件：不覆盖
+        let flac2 = make("c.flac", &[]);
+        assert!(matches!(
+            mp3_320.run(&flac2).await.unwrap(),
+            AfterDownload::Kept(_)
+        ));
+        assert!(flac2.exists());
+        // 同为 flac 但要求降到 16bit / 44.1k：原地重新编码
+        let hires = make(
+            "h.flac",
+            &[
+                "-ar",
+                "96000",
+                "-sample_fmt",
+                "s32",
+                "-bits_per_raw_sample",
+                "24",
+            ],
+        );
+        let down = Options {
+            sample_rate: Some(44100),
+            bit_depth: Some(16),
+        };
+        let flac16 = OnDownload::new(Target::Flac, down, Some(&ffmpeg)).unwrap();
+        match flac16.run(&hires).await.unwrap() {
+            AfterDownload::Converted(to) => assert_eq!(to, hires),
+            other => panic!("{other:?}"),
+        }
+        let (_, props) = tags::read_audio(&hires).unwrap();
+        assert_eq!((props.sample_rate, props.bits), (Some(44100), Some(16)));
+        // 已经不高于要求：不动
+        assert!(matches!(
+            flac16.run(&hires).await.unwrap(),
+            AfterDownload::Kept(_)
+        ));
+        // 有损目标不接受降采样参数
+        assert!(OnDownload::new(Target::Aac(256), down, Some(&ffmpeg)).is_err());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -13,7 +13,8 @@ use serde::Serialize;
 use tokio::io::{AsyncWriteExt, BufWriter};
 use tracing::{debug, warn};
 
-use crate::archive::Archive;
+use crate::cli::Settings;
+use crate::convert::{AfterDownload, OnDownload};
 use crate::model::{Resolved, Song};
 use crate::naming::Naming;
 use crate::source::Sources;
@@ -41,6 +42,8 @@ pub enum Outcome {
         lrc: bool,
         tags: Written,
         resumed: u64,
+        /// 启用 `--convert` 时的转换结果
+        converted: Option<AfterDownload>,
     },
     Skipped,
     Failed(anyhow::Error),
@@ -294,6 +297,7 @@ async fn download_one(
     client: &reqwest::Client,
     sources: &Sources,
     covers: &CoverCache,
+    convert: Option<&OnDownload>,
     item: &Item,
     path: &Path,
     pb: &ProgressBar,
@@ -309,8 +313,13 @@ async fn download_one(
             }
         }
     };
-    // 已存在的文件不动（包括不补标签），只补 .lrc
-    if tokio::fs::try_exists(path).await.unwrap_or(false) {
+    // 已存在的文件不动（包括不补标签、不转换），只补 .lrc；转换时转换后的文件已存在也算
+    let exists = |p: PathBuf| async move { tokio::fs::try_exists(p).await.unwrap_or(false) };
+    let converted_exists = match convert {
+        Some(c) => exists(c.target_path(path)).await,
+        None => false,
+    };
+    if converted_exists || exists(path.to_path_buf()).await {
         if !lrc_exists && let Some(text) = fetch_lyric().await {
             write_lrc(&lrc_path, &text).await;
         }
@@ -361,7 +370,49 @@ async fn download_one(
                 Some(text) if !lrc_exists => write_lrc(&lrc_path, text).await,
                 _ => false,
             };
-            Outcome::Downloaded { lrc, tags, resumed }
+            let Some(c) = convert else {
+                return Outcome::Downloaded {
+                    lrc,
+                    tags,
+                    resumed,
+                    converted: None,
+                };
+            };
+            pb.set_message(format!("{} 转换为 {}…", short_name(&item.song), c.target));
+            match c.run(path).await {
+                Ok(after) => {
+                    // ffmpeg 会带上原有标签，这里再按歌曲信息补一遍（不同容器的字段映射不全）；
+                    // 只补缺的，汇报时与下载时写入的合并
+                    let tags = match &after {
+                        AfterDownload::Converted(to) => {
+                            match tag_part(to, &item.song, lyric.as_deref(), cover.as_deref()).await
+                            {
+                                Ok(w) => Written {
+                                    basic: tags.basic || w.basic,
+                                    lyric: tags.lyric || w.lyric,
+                                    cover: tags.cover || w.cover,
+                                    track: tags.track || w.track,
+                                },
+                                Err(e) => {
+                                    warn!(id = %item.song.id, "转换后补写标签失败: {e:#}");
+                                    tags
+                                }
+                            }
+                        }
+                        AfterDownload::Kept(_) => tags,
+                    };
+                    Outcome::Downloaded {
+                        lrc,
+                        tags,
+                        resumed,
+                        converted: Some(after),
+                    }
+                }
+                Err(e) => Outcome::Failed(e.context(format!(
+                    "转换为 {} 失败，已保留下载的原文件（可用 uta convert 手动转换）",
+                    c.target
+                ))),
+            }
         }
         Err(e) => {
             // 写标签/改名阶段出错，文件可能已损坏，不再续传
@@ -395,11 +446,13 @@ pub async fn download_all(
     client: &reqwest::Client,
     sources: &Sources,
     covers: &CoverCache,
-    archive: Option<&Archive>,
+    settings: &Settings,
     items: &[Item],
     paths: &[PathBuf],
-    jobs: usize,
 ) -> Result<Vec<Outcome>> {
+    let archive = settings.archive.as_deref();
+    let convert = settings.convert.as_ref();
+    let jobs = settings.download_jobs;
     let dirs: HashSet<&Path> = paths.iter().filter_map(|p| p.parent()).collect();
     for dir in dirs {
         tokio::fs::create_dir_all(dir)
@@ -440,7 +493,7 @@ pub async fn download_all(
                 let pb = mp.insert_before(total, ProgressBar::new(0));
                 pb.set_style(bar_style.clone());
                 pb.set_message(short_name(&item.song));
-                let outcome = download_one(client, sources, covers, item, path, &pb).await;
+                let outcome = download_one(client, sources, covers, convert, item, path, &pb).await;
                 // 跨音源补链的歌记的是原歌曲（下次遇到的也是它）
                 if let Some(a) = archive
                     && !matches!(outcome, Outcome::Failed(_))
@@ -454,13 +507,26 @@ pub async fn download_all(
                 total.inc(1);
                 let name = short_name(&item.song);
                 report(match &outcome {
-                    Outcome::Downloaded { lrc, tags, resumed } => {
+                    Outcome::Downloaded {
+                        lrc,
+                        tags,
+                        resumed,
+                        converted,
+                    } => {
                         let from = if *resumed > 0 {
                             format!("（从 {:.1} MB 处续传）", *resumed as f64 / 1048576.0)
                         } else {
                             String::new()
                         };
-                        format!("✔ {name}{}{from}", extras(*lrc, tags))
+                        let conv = match converted {
+                            Some(AfterDownload::Converted(_)) => format!(
+                                "（已转为 {}）",
+                                convert.map(|c| c.target.to_string()).unwrap_or_default()
+                            ),
+                            Some(AfterDownload::Kept(why)) => format!("（{why}，未转换）"),
+                            None => String::new(),
+                        };
+                        format!("✔ {name}{}{from}{conv}", extras(*lrc, tags))
                     }
                     Outcome::Skipped => format!("· {name}（已存在，跳过）"),
                     Outcome::Failed(e) => format!("✘ {name}：{e:#}"),

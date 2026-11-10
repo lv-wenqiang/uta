@@ -188,9 +188,21 @@ pub fn record_outcome(item: &Item, path: &Path, outcome: &Outcome) {
     };
     let res = &item.resolved;
     let mut e = Entry::from_song(status, &item.song, error);
+    // 下载后转换过的，记录转换后的文件
+    let (path, ext) = match outcome {
+        Outcome::Downloaded {
+            converted: Some(crate::convert::AfterDownload::Converted(to)),
+            ..
+        } => (
+            to.as_path(),
+            to.extension()
+                .map_or_else(String::new, |x| x.to_string_lossy().into_owned()),
+        ),
+        _ => (path, res.probe.ext.clone()),
+    };
     e.path = Some(path.display().to_string());
     e.quality = Some(res.quality.clone());
-    e.ext = Some(res.probe.ext.clone());
+    e.ext = Some(ext);
     e.size = (res.probe.size > 0).then_some(res.probe.size);
     e.fallback = res.fallback.map(|k| k.to_string());
     r.push(e);
