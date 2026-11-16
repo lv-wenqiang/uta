@@ -191,16 +191,26 @@ async fn run(cli: Cli) -> Result<bool> {
             page,
             json,
             no_merge,
+            live,
+            no_live,
             common,
         } => {
             let settings = common.settings(&defaults)?;
+            let live_filter = match (*live, *no_live) {
+                (true, _) => Some(true),
+                (_, true) => Some(false),
+                _ => None,
+            };
             cmd::search(
                 &sources,
                 keyword,
                 *num as usize,
                 *page as usize,
-                *json,
-                *no_merge,
+                cmd::SearchFlags {
+                    json: *json,
+                    no_merge: *no_merge,
+                    live: live_filter,
+                },
                 &settings,
             )
             .await

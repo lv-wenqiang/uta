@@ -136,6 +136,12 @@ pub enum Command {
         /// 多音源时不合并重复歌曲（默认同一首歌只保留音质更好的一份）
         #[arg(long)]
         no_merge: bool,
+        /// 只保留现场版（歌名或专辑名含 Live / 现场 / 演唱会 / 巡回）
+        #[arg(long, conflicts_with = "no_live")]
+        live: bool,
+        /// 排除现场版
+        #[arg(long)]
+        no_live: bool,
         #[command(flatten)]
         common: CommonArgs,
     },

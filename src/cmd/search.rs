@@ -19,6 +19,8 @@ pub struct SearchQuery<'a> {
     num: usize,
     /// 多音源时合并同一首歌
     merge: bool,
+    /// Some(true) 只要现场版，Some(false) 排除现场版
+    live: Option<bool>,
     settings: &'a Settings,
 }
 
@@ -52,10 +54,18 @@ pub async fn search_page(
     let mut lists = Vec::new();
     let mut counts = Vec::new();
     let mut last_err = None;
+    // 过滤前就记下这一页有没有新歌，否则整页被滤光会误判成「没有下一页」
+    let mut more = false;
     for (&k, r) in kinds.iter().zip(results) {
         match r {
             Ok(v) => {
-                let v = merge::unseen_songs(v, seen, kept, multi && q.merge);
+                let mut v = merge::unseen_songs(v, seen, kept, multi && q.merge);
+                more |= !v.is_empty();
+                if let Some(want) = q.live {
+                    // 先记入 seen 再过滤，翻页才不会重复取到被滤掉的歌
+                    seen.extend(v.iter().map(|s| (s.source, s.id.clone())));
+                    v.retain(|s| s.is_live() == want);
+                }
                 counts.push(format!("{} {}", k.label(), v.len()));
                 lists.push(v);
             }
@@ -69,7 +79,6 @@ pub async fn search_page(
     if let (true, Some(e)) = (lists.is_empty(), last_err) {
         return Err(e);
     }
-    let more = lists.iter().any(|v| !v.is_empty());
     let songs = merge::interleave(lists);
     seen.extend(songs.iter().map(|s| (s.source, s.id.clone())));
     let found = songs.len();
@@ -111,15 +120,27 @@ pub async fn search_page(
     Ok(SearchPage { items, found, more })
 }
 
+/// `uta search` 的开关。
+pub struct SearchFlags {
+    pub json: bool,
+    pub no_merge: bool,
+    /// Some(true) 只要现场版，Some(false) 排除现场版
+    pub live: Option<bool>,
+}
+
 pub async fn search(
     sources: &Sources,
     keyword: &str,
     num: usize,
     mut page: usize,
-    json: bool,
-    no_merge: bool,
+    flags: SearchFlags,
     settings: &Settings,
 ) -> Result<bool> {
+    let SearchFlags {
+        json,
+        no_merge,
+        live,
+    } = flags;
     let no_archive;
     let settings = if json {
         no_archive = settings.without_archive();
@@ -131,6 +152,7 @@ pub async fn search(
         keyword,
         num,
         merge: !no_merge,
+        live,
         settings,
     };
     let mut seen = HashSet::new();

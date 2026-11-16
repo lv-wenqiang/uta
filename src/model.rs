@@ -85,6 +85,30 @@ impl Song {
     pub fn singer_text(&self) -> String {
         self.singers.join(", ")
     }
+
+    /// 歌名或专辑名带现场版标记（Live / 现场 / 演唱会 / 巡回 / Concert）。
+    pub fn is_live(&self) -> bool {
+        has_live_marker(&self.title) || has_live_marker(&self.album)
+    }
+}
+
+/// `live`、`concert` 要求前后不是 ASCII 字母（排除 Alive、Olive 等）；中文标记直接匹配。
+fn has_live_marker(text: &str) -> bool {
+    let t = text.to_lowercase();
+    if ["现场", "演唱会", "巡回", "演唱會", "現場", "巡迴"]
+        .iter()
+        .any(|m| t.contains(m))
+    {
+        return true;
+    }
+    ["live", "concert"].iter().any(|w| {
+        t.match_indices(w).any(|(i, _)| {
+            let before = t[..i].chars().next_back();
+            let after = t[i + w.len()..].chars().next();
+            !before.is_some_and(|c| c.is_ascii_alphabetic())
+                && !after.is_some_and(|c| c.is_ascii_alphabetic())
+        })
+    })
 }
 
 /// 品质档位（`--max-quality`），按从低到高声明以便比较。
@@ -396,6 +420,20 @@ pub fn main_artist(songs: &[Song]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn live_marker() {
+        use super::has_live_marker as m;
+        assert!(m("Mine Mine (Live)"));
+        assert!(m("七里香 live版"));
+        assert!(m("周杰伦2007世界巡回演唱会"));
+        assert!(m("Jay Chou Concert"));
+        assert!(m("Live"));
+        assert!(!m("Alive"));
+        assert!(!m("Olive"));
+        assert!(!m("Mine Mine"));
+        assert!(!m("Deliver"));
+    }
+
     use super::*;
 
     #[test]

@@ -24,7 +24,7 @@ pub use convert::{ConvertArgs, convert};
 pub use dupes::{DupesArgs, dupes};
 pub use get::get;
 pub use organize::organize;
-pub use search::search;
+pub use search::{SearchFlags, search};
 pub use sync::sync;
 pub use tag::tag;
 pub use upgrade::upgrade;

@@ -170,6 +170,7 @@ Search → table → interactive multi-select → download.
 | `-p, --page <N>` | `1` | Page to start from (page N starts at result `(N-1)*num+1`); "▶ load next page" at the end of the picker appends more |
 | `--json` | off | Print JSON only; no prompt, no download |
 | `--no-merge` | off | With several sources, list duplicates too (by default the same song is kept once, in the better quality) |
+| `--live` / `--no-live` | off | Keep only live versions (title or album contains Live / 现场 / 演唱会 / 巡回) / drop them; the two conflict |
 
 ### `uta get <SONG>...`
 
