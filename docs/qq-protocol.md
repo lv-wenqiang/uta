@@ -319,17 +319,21 @@ Rust 版 1 次请求后按品质表从高到低挑首个能通过 probe 的。
 
 ## 3.5 专辑（Python 版没有，以下全部为实测）
 
-**搜索专辑**：同歌曲搜索，`search_type = 2`，但 method 改用 `DoSearchForQQMusicDesktop`，结果在 `body.album.list[]`：
+**搜索专辑**：同歌曲搜索，`search_type = 2`。默认 method 用 `DoSearchForQQMusicMobile`，结果在 `body.item_album[]`；
+Mobile 失败时回退 `DoSearchForQQMusicDesktop`（结果在 `body.album.list[]`，参数与分页相同）。
 
-> ⚠️ **实测（2026-11-08）**：`DoSearchForQQMusicMobile` 的 `search_type=1`（歌手）/ `2`（专辑）固定返回
-> `code=2001`（与 QIMEI36、ct=11/19 无关；`ct=24` 虽然 `code=0` 但结果为空）。`search_type=0` / `3` 仍正常。
-> 歌手与专辑搜索因此改走 Desktop（同模块、同参数，分页 `page_num` / `num_per_page` 正常）。
+> ⚠️ **实测（2026-12-05）：两套接口会随服务端策略来回切换。**
+> 2026-11-08 时 Mobile 的 `search_type=1`（歌手）/ `2`（专辑）固定返回 `code=2001`、Desktop 正常；
+> 2026-12-05 反了过来：Desktop 固定返回 `code=2001`（`ct=11`；`ct=24` 虽 `code=0` 但列表为空），
+> Mobile 恢复正常。`search_type=0` / `3` 两套都正常。
+> Rust 版因此按 Mobile → Desktop 顺序尝试，谁先返回非空结果就用谁。
 
 ```json
-{"albumMID": "0024bjiL2aocxT", "albumID": 60671, "albumName": "十一月的萧邦", "publicTime": "2005-11-01",
- "singerName": "周杰伦", "singer_list": [{"name": "周杰伦"}], "song_count": 12}
+{"albummid": "0024bjiL2aocxT", "id": 60671, "name": "<em>十一月的萧邦</em>", "publish_date": "2005-11-01",
+ "singer": "周杰伦", "singer_list": [{"name": "周杰伦"}], "song_num": 12}
 ```
-旧的 Mobile `item_album[]` 字段是 `albummid` / `name` / `song_num` / `publish_date`，解析器两套都认。
+Desktop 的 `album.list[]` 字段是 `albumMID` / `albumID` / `albumName` / `publicTime` / `singerName` / `song_count`，
+解析器两套都认。
 
 **曲目**：`POST musicu.fcg`，`music.musichallAlbum.AlbumSongList` / `GetAlbumSongList`
 
@@ -359,8 +363,8 @@ Rust 版 `uta album` 下载到 `<输出目录>/<歌手> - <专辑名>/`，文件
 
 ### 搜索歌手
 
-同搜索接口，`search_type = 1`，method 用 `DoSearchForQQMusicDesktop`（Mobile 返回 `code=2001`，见 3.5）。
-⚠️ 结果**不在** `item_singer`，而在 `data.body.singer.list[]`（Mobile 时代是 `data.body.singer[]`）：
+同搜索接口，`search_type = 1`。默认 `DoSearchForQQMusicMobile`，结果在 `data.body.singer[]`；
+失败时回退 `DoSearchForQQMusicDesktop`，结果在 `data.body.singer.list[]`（字段相同，见 3.5 的接口切换说明）：
 
 - `singerMID`（14 位）、`singerID`、`singerName`、`singerName_hilight`（带 `<em>`）、`albumNum`、`songNum`、`mvNum`、`singerPic`
 - 搜"周杰伦"第一条即本人（`0025NhlN2yWrP4`，43 张专辑）；搜 "jay" 第一条是同名的另一位歌手 "JAY"。

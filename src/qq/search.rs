@@ -145,33 +145,29 @@ impl SearchType {
         }
     }
 
-    /// 实测（2026-11-08）Mobile 的 search_type=1 / 2 固定返回 code=2001，歌手与专辑改走 Desktop。
-    fn method(self) -> &'static str {
+    /// 搜索接口的候选实现，按顺序尝试：(method, 结果路径)。
+    ///
+    /// 实测（2026-12-05）：Desktop 的 `search_type=1` / `2` 又变成固定返回 `code=2001`，
+    /// Mobile 恢复正常（`body.singer[]` / `body.item_album[]`）。两套接口会随服务端策略反复切换，
+    /// 因此 Mobile 优先、Desktop 兜底，谁先返回非空结果就用谁。
+    fn variants(self) -> &'static [(&'static str, &'static str)] {
         match self {
-            SearchType::Singer | SearchType::Album => METHOD_DESKTOP,
-            SearchType::Song | SearchType::Playlist => METHOD,
-        }
-    }
-
-    fn items_key(self) -> &'static str {
-        match self {
-            SearchType::Song => "item_song",
-            // Desktop：结果在 body.singer.list / body.album.list
-            SearchType::Singer => "singer/list",
-            SearchType::Album => "album/list",
-            SearchType::Playlist => "item_songlist",
+            SearchType::Song => &[(METHOD, "item_song")],
+            SearchType::Playlist => &[(METHOD, "item_songlist")],
+            SearchType::Singer => &[(METHOD, "singer"), (METHOD_DESKTOP, "singer/list")],
+            SearchType::Album => &[(METHOD, "item_album"), (METHOD_DESKTOP, "album/list")],
         }
     }
 }
 
-fn parse_items(node: &Value, ty: SearchType) -> Vec<Value> {
-    node.pointer(&format!("/data/body/{}", ty.items_key()))
+fn parse_items(node: &Value, items_key: &str) -> Vec<Value> {
+    node.pointer(&format!("/data/body/{items_key}"))
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default()
 }
 
-/// 取一页原始结果；空结果时更换 QIMEI36 重试。
+/// 取一页原始结果；接口失败时换下一个实现，空结果时更换 QIMEI36 重试。
 pub async fn search_page(
     session: &Session,
     keyword: &str,
@@ -179,25 +175,35 @@ pub async fn search_page(
     page_num: usize,
     page_size: usize,
 ) -> Result<Vec<Value>> {
+    let mut last_err = None;
+    let mut got_response = false;
     for attempt in 1..=EMPTY_RETRIES {
-        let param = json!({
-            "searchid": random_searchid(),
-            "query": keyword,
-            "search_type": ty.code(),
-            "num_per_page": page_size,
-            "page_num": page_num,
-            "highlight": 1,
-            "grp": 1,
-        });
-        let qimei36 = session.qimei36().await;
-        let node = session
-            .call(&qimei36, "11", MODULE, ty.method(), param)
-            .await
-            .with_context(|| format!("搜索第 {page_num} 页失败"))?;
-        let items = parse_items(&node, ty);
-        if !items.is_empty() {
-            debug!(page_num, count = items.len(), "搜索页完成");
-            return Ok(items);
+        for &(method, items_key) in ty.variants() {
+            let param = json!({
+                "searchid": random_searchid(),
+                "query": keyword,
+                "search_type": ty.code(),
+                "num_per_page": page_size,
+                "page_num": page_num,
+                "highlight": 1,
+                "grp": 1,
+            });
+            let qimei36 = session.qimei36().await;
+            let node = match session.call(&qimei36, "11", MODULE, method, param).await {
+                Ok(node) => node,
+                Err(e) => {
+                    debug!(page_num, method, attempt, "搜索接口失败，尝试下一个: {e:#}");
+                    last_err = Some(e);
+                    continue;
+                }
+            };
+            got_response = true;
+            let items = parse_items(&node, items_key);
+            if !items.is_empty() {
+                debug!(page_num, method, count = items.len(), "搜索页完成");
+                return Ok(items);
+            }
+            debug!(page_num, method, attempt, "搜索返回空结果");
         }
         // 当前 QIMEI36 被限流时也是 code=0 + 空列表，与"真没结果"无法区分，只能换 QIMEI36 重试
         if attempt < EMPTY_RETRIES {
@@ -205,6 +211,10 @@ pub async fn search_page(
             session.refresh_qimei().await;
             tokio::time::sleep(Duration::from_millis(300 * attempt as u64)).await;
         }
+    }
+    // 所有候选接口都报错（而不是返回空列表）时才把错误抛出去
+    if !got_response && let Some(e) = last_err {
+        return Err(e).with_context(|| format!("搜索第 {page_num} 页失败"));
     }
     // 后面的页为空多半只是结果翻完了
     if page_num == 1 {
@@ -336,7 +346,7 @@ mod tests {
     fn parse_body() {
         let node =
             json!({"data": {"body": {"item_song": [{"mid": "a"}, {"mid": ""}, {"mid": "b"}]}}});
-        let songs: Vec<Song> = parse_items(&node, SearchType::Song)
+        let songs: Vec<Song> = parse_items(&node, "item_song")
             .iter()
             .filter_map(song_from_item)
             .collect();
@@ -344,16 +354,28 @@ mod tests {
             songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
             ["a", "b"]
         );
-        assert!(parse_items(&json!({}), SearchType::Song).is_empty());
+        assert!(parse_items(&json!({}), "item_song").is_empty());
+        // Mobile：item_album[] / singer[]；Desktop：album.list / singer.list
+        let albums = json!({"data": {"body": {"item_album": [{"albummid": "x"}]}}});
+        assert_eq!(parse_items(&albums, "item_album").len(), 1);
         let albums = json!({"data": {"body": {"album": {"list": [{"albumMID": "x"}]}}}});
-        assert_eq!(parse_items(&albums, SearchType::Album).len(), 1);
+        assert_eq!(parse_items(&albums, "album/list").len(), 1);
+        let singers = json!({"data": {"body": {"singer": [{"singerMID": "y"}]}}});
+        assert_eq!(parse_items(&singers, "singer").len(), 1);
         let singers = json!({"data": {"body": {"singer": {"list": [{"singerMID": "y"}]}}}});
-        assert_eq!(parse_items(&singers, SearchType::Singer).len(), 1);
-        assert_eq!(SearchType::Singer.method(), METHOD_DESKTOP);
-        assert_eq!(SearchType::Album.method(), METHOD_DESKTOP);
-        assert_eq!(SearchType::Song.method(), METHOD);
+        assert_eq!(parse_items(&singers, "singer/list").len(), 1);
+        // 歌手 / 专辑优先 Mobile，Desktop 兜底
+        assert_eq!(
+            SearchType::Singer.variants(),
+            [(METHOD, "singer"), (METHOD_DESKTOP, "singer/list")]
+        );
+        assert_eq!(
+            SearchType::Album.variants(),
+            [(METHOD, "item_album"), (METHOD_DESKTOP, "album/list")]
+        );
+        assert_eq!(SearchType::Song.variants(), [(METHOD, "item_song")]);
         let lists = json!({"data": {"body": {"item_songlist": [{"dissid": "1"}]}}});
-        assert_eq!(parse_items(&lists, SearchType::Playlist).len(), 1);
+        assert_eq!(parse_items(&lists, "item_songlist").len(), 1);
     }
 }
 
