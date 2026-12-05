@@ -257,6 +257,8 @@ pub enum Verdict {
     Same,
     /// 有损源不能转无损
     NeedLossless,
+    /// 有损源转不同编码的有损目标（`--skip-lossy` 时跳过）
+    LossyToLossy,
 }
 
 /// `opts` 为 `Options::effective` 的结果。
@@ -291,6 +293,34 @@ pub fn judge(src: Codec, bitrate: Option<u32>, dst: Target, opts: Options) -> Ve
     }
 }
 
+/// 有损源与目标是否同一种编码（mp3 → mp3、aac → aac）。
+fn lossy_same_codec(src: Codec, dst: Target) -> bool {
+    matches!(
+        (src, dst),
+        (Codec::Mp3, Target::Mp3Cbr(_) | Target::Mp3Vbr(_)) | (Codec::Aac, Target::Aac(_))
+    )
+}
+
+/// 在 `judge` 基础上，`skip_lossy` 时把“有损源转不同编码的有损目标”判为跳过；
+/// 同编码的降码率（mp3-320 → mp3-128）仍然执行。
+pub fn judge_skip_lossy(src: Codec, bitrate: Option<u32>, dst: Target, opts: Options) -> Verdict {
+    match judge(src, bitrate, dst, opts) {
+        Verdict::Convert { lossy_source: true } if !lossy_same_codec(src, dst) => {
+            Verdict::LossyToLossy
+        }
+        verdict => verdict,
+    }
+}
+
+/// 输出目录模式下的“原文件替换”：把原文件复制到输出目录，并删掉以前转出来的转码文件。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Replace {
+    pub from: PathBuf,
+    pub to: PathBuf,
+    /// 目标扩展名的旧转码文件（存在才删）
+    pub remove: Option<PathBuf>,
+}
+
 /// 转换前的规划结果。
 #[derive(Debug, Clone)]
 pub enum Entry {
@@ -310,6 +340,12 @@ pub enum Entry {
         path: PathBuf,
         codec: Codec,
     },
+    /// 有损转有损被跳过；输出目录模式下同时把原文件放进去、删掉旧的转码文件
+    LossyToLossy {
+        path: PathBuf,
+        codec: Codec,
+        replace: Option<Replace>,
+    },
     /// 目标路径已被其他文件占用（磁盘上已有，或本次批量里另一个文件也要去那），不覆盖
     Conflict {
         from: PathBuf,
@@ -320,19 +356,35 @@ pub enum Entry {
     },
 }
 
+/// 文件相对扫描根的路径；不在根下（或就是根本身）时只取文件名。
+fn relative<'a>(root: &Path, file: &'a Path) -> &'a Path {
+    file.strip_prefix(root)
+        .ok()
+        .filter(|r| !r.as_os_str().is_empty())
+        .or_else(|| file.file_name().map(Path::new))
+        .unwrap_or(file)
+}
+
 /// 目标路径：指定了输出目录就按相对扫描根的路径放进去，否则放在原位置；扩展名换成目标格式的。
 fn target_path(root: &Path, file: &Path, target: Target, output: Option<&Path>) -> PathBuf {
     match output {
-        Some(out) => {
-            let rel = file
-                .strip_prefix(root)
-                .ok()
-                .filter(|r| !r.as_os_str().is_empty())
-                .or_else(|| file.file_name().map(Path::new))
-                .unwrap_or(file);
-            out.join(rel).with_extension(target.ext())
-        }
+        Some(out) => out.join(relative(root, file)).with_extension(target.ext()),
         None => file.with_extension(target.ext()),
+    }
+}
+
+/// 输出目录模式下被跳过的有损文件：原文件按原扩展名放进去，旧的转码文件若存在就删掉。
+fn lossy_replace(root: &Path, file: &Path, target: Target, output: &Path) -> Replace {
+    let to = output.join(relative(root, file));
+    let converted = target_path(root, file, target, Some(output));
+    let remove = (converted.is_file()
+        && retag::same_file_key(&converted) != retag::same_file_key(file)
+        && retag::same_file_key(&converted) != retag::same_file_key(&to))
+    .then_some(converted);
+    Replace {
+        from: file.to_path_buf(),
+        to,
+        remove,
     }
 }
 
@@ -342,8 +394,9 @@ fn plan_one(
     target: Target,
     opts: Options,
     output: Option<&Path>,
+    skip_lossy: bool,
 ) -> Entry {
-    let Some((codec, verdict, eff)) = inspect(file, target, opts) else {
+    let Some((codec, verdict, eff)) = inspect_with(file, target, opts, skip_lossy) else {
         return Entry::Broken {
             path: file.to_path_buf(),
         };
@@ -356,6 +409,11 @@ fn plan_one(
         Verdict::NeedLossless => Entry::NeedLossless {
             path: file.to_path_buf(),
             codec,
+        },
+        Verdict::LossyToLossy => Entry::LossyToLossy {
+            path: file.to_path_buf(),
+            codec,
+            replace: output.map(|out| lossy_replace(root, file, target, out)),
         },
         Verdict::Convert { lossy_source } => Entry::Convert {
             root: root.to_path_buf(),
@@ -371,13 +429,27 @@ fn plan_one(
 /// 读出文件的编码与音频属性，判断它对目标格式该怎么处理；返回 (编码, 结论, 实际生效的选项)。
 /// 无法解析返回 None。
 pub fn inspect(file: &Path, target: Target, opts: Options) -> Option<(Codec, Verdict, Options)> {
+    inspect_with(file, target, opts, false)
+}
+
+fn inspect_with(
+    file: &Path,
+    target: Target,
+    opts: Options,
+    skip_lossy: bool,
+) -> Option<(Codec, Verdict, Options)> {
     let (_, props) = tags::read_audio(file).ok()?;
     let is_m4a = file
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("m4a"));
     let codec = codec_of(file, is_m4a && is_alac(file))?;
     let eff = opts.effective(target, props.bits, props.sample_rate);
-    Some((codec, judge(codec, props.bitrate, target, eff), eff))
+    let verdict = if skip_lossy {
+        judge_skip_lossy(codec, props.bitrate, target, eff)
+    } else {
+        judge(codec, props.bitrate, target, eff)
+    };
+    Some((codec, verdict, eff))
 }
 
 /// 批量规划：(扫描根, 文件) → 结论，与输入同序。同步函数（读标签），调用方放到 spawn_blocking。
@@ -387,32 +459,79 @@ pub fn plan(
     target: Target,
     opts: Options,
     output: Option<&Path>,
+    skip_lossy: bool,
 ) -> Vec<Entry> {
-    let mut claimed = HashSet::new();
-    pairs
+    let prelim: Vec<Entry> = pairs
         .iter()
-        .map(|(root, file)| {
-            let entry = plan_one(root, file, target, opts, output);
-            let Entry::Convert { from, to, .. } = &entry else {
-                return entry;
-            };
-            // 默认模式下目标就是原文件（同扩展名重编码）是允许的，原文件会先被移走；
-            // 输出目录模式不动原文件，目标已存在一律不覆盖
-            let same_path =
-                output.is_none() && retag::same_file_key(to) == retag::same_file_key(from);
-            let taken = !same_path && to.exists();
-            // 大小写不敏感，与 download::plan_paths 一致
-            let dup = !claimed.insert(to.display().to_string().to_lowercase());
-            if taken || dup {
-                Entry::Conflict {
-                    from: from.clone(),
-                    to: to.clone(),
+        .filter(|(root, file)| scanned(root, file, output))
+        .map(|(root, file)| plan_one(root, file, target, opts, output, skip_lossy))
+        .collect();
+    // 输出目录模式下会被原文件替换掉的旧转码文件：先删掉再转换，所以不算冲突
+    let removing: HashSet<String> = prelim
+        .iter()
+        .filter_map(|e| match e {
+            Entry::LossyToLossy {
+                replace: Some(r), ..
+            } => r.remove.as_ref().map(|p| path_key(p)),
+            _ => None,
+        })
+        .collect();
+    let mut claimed = HashSet::new();
+    prelim
+        .into_iter()
+        .map(|entry| match &entry {
+            Entry::Convert { from, to, .. } => {
+                // 默认模式下目标就是原文件（同扩展名重编码）是允许的，原文件会先被移走；
+                // 输出目录模式不动原文件，目标已存在一律不覆盖（本轮会删掉的旧转码文件除外）
+                let same_path =
+                    output.is_none() && retag::same_file_key(to) == retag::same_file_key(from);
+                let taken = !same_path && to.exists() && !removing.contains(&path_key(to));
+                // 大小写不敏感，与 download::plan_paths 一致
+                let dup = !claimed.insert(path_key(to));
+                if taken || dup {
+                    Entry::Conflict {
+                        from: from.clone(),
+                        to: to.clone(),
+                    }
+                } else {
+                    entry
                 }
-            } else {
-                entry
             }
+            // 多个扫描根下有同名的有损文件时，输出目录里只放第一份
+            Entry::LossyToLossy {
+                replace: Some(r), ..
+            } => {
+                if claimed.insert(path_key(&r.to)) {
+                    entry
+                } else {
+                    Entry::Conflict {
+                        from: r.from.clone(),
+                        to: r.to.clone(),
+                    }
+                }
+            }
+            _ => entry,
         })
         .collect()
+}
+
+/// 路径比较用的键：显示文本 + 小写（与 `claimed` / `removing` 一致）。
+fn path_key(p: &Path) -> String {
+    p.display().to_string().to_lowercase()
+}
+
+fn absolute(p: &Path) -> PathBuf {
+    std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// 输出目录在扫描根内部时，别再处理上次放进去的结果（否则有损原文件会被一层层复制）。
+/// 输出目录等于扫描根（原地镜像）或在其外面时不过滤。
+fn scanned(root: &Path, file: &Path, output: Option<&Path>) -> bool {
+    let Some(out) = output else {
+        return true;
+    };
+    let (root, out, file) = (absolute(root), absolute(out), absolute(file));
+    out == root || !out.starts_with(&root) || !file.starts_with(&out)
 }
 
 /// 在若干目录里找可执行文件。
@@ -639,6 +758,43 @@ pub async fn convert_one(
     })
 }
 
+/// 输出目录模式下用原文件替换旧转码文件：复制成功后，再删掉以前转出来的目标扩展名文件。
+/// 复制失败时不动旧文件。
+#[derive(Debug)]
+pub struct Replaced {
+    pub to: PathBuf,
+    pub removed: Option<PathBuf>,
+    pub size: u64,
+}
+
+pub async fn replace_lossy(from: &Path, to: &Path, remove: Option<&Path>) -> Result<Replaced> {
+    if retag::same_file_key(from) != retag::same_file_key(to) {
+        if let Some(dir) = to.parent() {
+            tokio::fs::create_dir_all(dir)
+                .await
+                .with_context(|| format!("无法创建输出目录 {}", dir.display()))?;
+        }
+        tokio::fs::copy(from, to)
+            .await
+            .with_context(|| format!("无法复制 {} → {}", from.display(), to.display()))?;
+    }
+    let mut removed = None;
+    if let Some(p) = remove
+        && p.is_file()
+        && retag::same_file_key(p) != retag::same_file_key(from)
+        && retag::same_file_key(p) != retag::same_file_key(to)
+    {
+        std::fs::remove_file(p).with_context(|| format!("无法删除旧的转码文件 {}", p.display()))?;
+        removed = Some(p.to_path_buf());
+    }
+    let size = std::fs::metadata(to).map(|m| m.len()).unwrap_or(0);
+    Ok(Replaced {
+        to: to.to_path_buf(),
+        removed,
+        size,
+    })
+}
+
 /// 下载后转换（`--convert`）：创建时已确认 ffmpeg 可用；同时运行的 ffmpeg 不超过 CPU 核数（最多 8）。
 #[derive(Debug, Clone)]
 pub struct OnDownload {
@@ -696,6 +852,9 @@ impl OnDownload {
                     "{} 是有损格式，不转无损",
                     codec.name()
                 )));
+            }
+            Verdict::LossyToLossy => {
+                return Ok(AfterDownload::Kept("有损转有损已跳过".to_string()));
             }
             Verdict::Convert { .. } => {}
         }
@@ -863,6 +1022,113 @@ mod tests {
             judge(Codec::Aac, Some(256), Target::Aac(128), none),
             conv(true)
         );
+    }
+
+    #[test]
+    fn skip_lossy_verdicts() {
+        let none = Options::default();
+        let skipped = |src, kbps, dst| judge_skip_lossy(src, kbps, dst, none);
+        // 不同编码的有损转有损：跳过
+        assert_eq!(
+            skipped(Codec::Vorbis, None, Target::Mp3Cbr(320)),
+            Verdict::LossyToLossy
+        );
+        assert_eq!(
+            skipped(Codec::Mp3, Some(320), Target::Aac(256)),
+            Verdict::LossyToLossy
+        );
+        assert_eq!(
+            skipped(Codec::Aac, Some(256), Target::Mp3Vbr(0)),
+            Verdict::LossyToLossy
+        );
+        // 同编码降码率仍然压缩
+        assert_eq!(
+            skipped(Codec::Mp3, Some(320), Target::Mp3Cbr(128)),
+            Verdict::Convert { lossy_source: true }
+        );
+        assert_eq!(
+            skipped(Codec::Aac, Some(256), Target::Aac(128)),
+            Verdict::Convert { lossy_source: true }
+        );
+        // 无损源、同格式、有损转无损不受影响
+        assert_eq!(
+            skipped(Codec::Flac, None, Target::Mp3Cbr(320)),
+            Verdict::Convert {
+                lossy_source: false
+            }
+        );
+        assert_eq!(
+            skipped(Codec::Mp3, Some(128), Target::Mp3Cbr(320)),
+            Verdict::Same
+        );
+        assert_eq!(
+            skipped(Codec::Mp3, Some(320), Target::Flac),
+            Verdict::NeedLossless
+        );
+    }
+
+    #[test]
+    fn lossy_replace_paths() {
+        let d = tmpdir("replace-paths");
+        let root = d.join("lib");
+        let out = d.join("out");
+        std::fs::create_dir_all(root.join("周杰伦")).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        let ogg = root.join("周杰伦/晴天.ogg");
+        std::fs::write(&ogg, b"ogg").unwrap();
+        // 没有旧转码文件：只放原文件
+        let r = lossy_replace(&root, &ogg, Target::Mp3Cbr(320), &out);
+        assert_eq!(r.to, out.join("周杰伦/晴天.ogg"));
+        assert_eq!(r.remove, None);
+        // 有旧转码文件：删掉它
+        let stale = out.join("周杰伦/晴天.mp3");
+        std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+        std::fs::write(&stale, b"mp3").unwrap();
+        let r = lossy_replace(&root, &ogg, Target::Mp3Cbr(320), &out);
+        assert_eq!(r.to, out.join("周杰伦/晴天.ogg"));
+        assert_eq!(r.remove, Some(stale));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn output_inside_root_is_not_rescanned() {
+        let root = Path::new("/m");
+        assert!(scanned(root, Path::new("/m/a.flac"), None));
+        assert!(scanned(root, Path::new("/m/a.flac"), Some(Path::new("/o"))));
+        assert!(scanned(
+            root,
+            Path::new("/m/a.flac"),
+            Some(Path::new("/m/out"))
+        ));
+        assert!(!scanned(
+            root,
+            Path::new("/m/out/a.ogg"),
+            Some(Path::new("/m/out"))
+        ));
+        // 输出目录等于扫描根：原地镜像，照常处理
+        assert!(scanned(root, Path::new("/m/a.ogg"), Some(Path::new("/m"))));
+    }
+
+    #[tokio::test]
+    async fn replace_lossy_copies_then_removes_stale() {
+        let d = tmpdir("replace-copy");
+        let from = d.join("a.ogg");
+        let to = d.join("out/a.ogg");
+        let stale = d.join("out/a.mp3");
+        std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+        std::fs::write(&from, b"original-bytes").unwrap();
+        std::fs::write(&stale, b"converted").unwrap();
+        let r = replace_lossy(&from, &to, Some(&stale)).await.unwrap();
+        assert_eq!(r.to, to);
+        assert_eq!(r.removed, Some(stale.clone()));
+        assert_eq!(std::fs::read(&to).unwrap(), b"original-bytes");
+        assert!(from.exists());
+        assert!(!stale.exists());
+        // 没有旧文件也能复制（已存在则覆盖）
+        let r = replace_lossy(&from, &to, None).await.unwrap();
+        assert_eq!(r.removed, None);
+        assert_eq!(std::fs::read(&to).unwrap(), b"original-bytes");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

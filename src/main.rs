@@ -111,6 +111,7 @@ async fn run(cli: Cli) -> Result<bool> {
         output,
         sample_rate,
         bit_depth,
+        skip_lossy,
         dry_run,
         jobs,
     } = &cli.command
@@ -129,6 +130,7 @@ async fn run(cli: Cli) -> Result<bool> {
                     .map(|b| b.parse().expect("已由 clap 限定为 16 / 24")),
             },
             output: output.as_deref(),
+            skip_lossy: *skip_lossy,
             dry_run: *dry_run,
             jobs,
         })

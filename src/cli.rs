@@ -404,6 +404,10 @@ pub enum Command {
         /// flac / alac 目标：位深高于此值时降到此值（16 或 24；不会升位深）
         #[arg(long, value_name = "BITS", value_parser = clap::builder::PossibleValuesParser::new(["16", "24"]))]
         bit_depth: Option<String>,
+        /// 跳过有损转有损（不同编码的二次有损压缩，如 ogg → mp3、aac → mp3）；同编码降码率仍执行。
+        /// 配合 -o 时，原文件会按原扩展名放进输出目录，并删掉该位置以前转出来的旧文件
+        #[arg(long)]
+        skip_lossy: bool,
         /// 只列出会转换哪些文件，不真的转换（仍要求能找到 ffmpeg）
         #[arg(long)]
         dry_run: bool,

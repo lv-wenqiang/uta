@@ -361,17 +361,25 @@ With `-o <DIR>` nothing is moved: the originals stay put and the converted files
 | `mp3-v0` `mp3-v2` | MP3, variable bitrate (about 245 / 190 kbps) |
 | `aac-256` `aac-192` `aac-128` | AAC-LC in `.m4a` (ffmpeg's built-in encoder) |
 
-Lossy files (mp3 / aac / ogg) are never converted to a lossless preset (skipped, not an error). Lossy → lossy is allowed with a
-warning; for the same codec (mp3 → mp3, aac → aac) a file is only re-encoded when its bitrate is above the target (to shrink it).
-Files already in the target format are skipped. If the target name is taken by another file (or by another file in the same run),
-that file is skipped rather than overwritten.
+Lossy files (mp3 / aac / ogg) are never converted to a lossless preset (skipped, not an error). Lossy → lossy between
+different codecs (ogg → mp3, aac → mp3, mp3 → aac) is allowed with a warning, or skipped with `--skip-lossy`; for the same
+codec (mp3 → mp3, aac → aac) a file is only re-encoded when its bitrate is above the target (to shrink it), and `--skip-lossy`
+still allows that. Files already in the target format are skipped. If the target name is taken by another file (or by another
+file in the same run), that file is skipped rather than overwritten.
+
+With `--skip-lossy` and `-o <DIR>`, a skipped lossy file is not just ignored: the original is copied to `<DIR>` under the same
+relative path and with its original extension (e.g. `out/晴天.ogg`), and an older converted file at the target name
+(`out/晴天.mp3`) is deleted, so the output directory holds "converted lossless + original lossy" instead of a degraded
+second-generation transcode. Replacements run before conversions, so when the same name also has a lossless source (e.g. both
+`晴天.flac` and `晴天.ogg`), the stale file is removed first and the lossless file is then converted to `out/晴天.mp3` in the same run.
 
 | Option | Default | Description |
 |---|---|---|
 | `--ffmpeg <PATH>` | auto | ffmpeg executable (or the directory containing it) |
-| `-o, --output <DIR>` | off | Leave the originals alone and write the results under `<DIR>`, keeping the path relative to the scanned directory (existing targets are skipped, never overwritten); files already in the target format are not copied |
+| `-o, --output <DIR>` | off | Leave the originals alone and write the results under `<DIR>`, keeping the path relative to the scanned directory (existing targets are skipped, never overwritten); files already in the target format are not copied (with `--skip-lossy`, lossy originals are) |
 | `--sample-rate <HZ>` | keep | `flac` / `alac` only: downsample when the source is higher (never upsamples) |
 | `--bit-depth <16 or 24>` | keep | `flac` / `alac` only: reduce the bit depth when the source is higher |
+| `--skip-lossy` | off | Skip lossy → lossy conversions between different codecs to avoid a second lossy generation; same-codec bitrate reduction still runs. With `-o`, put the original lossy file into the output dir and delete the older converted file there |
 | `--dry-run` | off | Only list what would be converted (still requires ffmpeg) |
 | `-j <N>` | CPU cores (max 8) | Concurrent ffmpeg processes |
 
