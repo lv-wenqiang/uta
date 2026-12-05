@@ -346,7 +346,7 @@ pub enum Command {
         #[arg(long, value_name = "FILE")]
         report: Option<PathBuf>,
     },
-    /// 离线查找重复歌曲（同歌名、同歌手、时长相近），列出各版本并标出建议保留的；默认不改动文件
+    /// 离线查找重复歌曲（同歌名、同歌手、同专辑、同版本、时长相近），列出各版本并标出建议保留的；默认不改动文件
     Dupes {
         /// 文件或目录（目录递归）
         #[arg(required = true, value_name = "PATH")]

@@ -310,10 +310,12 @@ A `chart` name matching several charts uses the first one (as `uta chart -y` doe
 
 ### `uta dupes <file or directory>...`
 
-Finds duplicate songs offline: no network access, no files changed. Title and artist come from the tags (or the file name). Files whose
-normalized title (case, full-/half-width and whitespace ignored, trailing bracketed version notes such as `(Live)` or `【伴奏】` removed)
-and first artist match, and whose durations are within 5s, count as the same song. Each group marks the version to keep: lossless first,
-then bit depth, sample rate, bitrate and file size. `--json` prints
+Finds duplicate songs offline: no network access, no files changed. Title, artist and album come from the tags (or the file name for title/artist).
+Files whose normalized title (case, full-/half-width and whitespace ignored, trailing bracketed version notes removed), first artist,
+album and version markers match, and whose durations are within 5s, count as the same song. Version markers (`Live`, `伴奏`, `解说`,
+`粤语`, `国语`, `Remix`, any bracket containing `版`, …) are read from both the title tag and the file name, so a studio track and a
+live/instrumental/narration version are never grouped together, and songs from different albums are never grouped either. Each group
+marks the version to keep: lossless first, then bit depth, sample rate, bitrate and file size. `--json` prints
 `[{title, artist, files: [{path, format, bits, sample_rate, bitrate, size, duration, keep}]}]`.
 
 Quick cleanup: `--clean` moves every version that is not marked "keep" (plus its same-name `.lrc`, unless the kept file shares it) to
