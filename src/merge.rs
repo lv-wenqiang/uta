@@ -22,6 +22,67 @@ pub fn interleave<T>(lists: Vec<Vec<T>>) -> Vec<T> {
     }
 }
 
+/// 全角转半角（含全角空格）。
+fn halfwidth(c: char) -> char {
+    match c {
+        '\u{3000}' => ' ',
+        '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
+        c => c,
+    }
+}
+
+/// 专辑名归一化：全角转半角、去空白、小写。
+pub fn norm_album(s: &str) -> String {
+    s.chars()
+        .map(halfwidth)
+        .filter(|c| !c.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// 两段专辑名严格一致（归一化后非空且相等）。
+pub fn same_album(a: &str, b: &str) -> bool {
+    let na = norm_album(a);
+    !na.is_empty() && na == norm_album(b)
+}
+
+const ALBUM_BRACKETS: &[(char, char)] = &[('(', ')'), ('[', ']'), ('【', '】')];
+
+/// 去掉专辑名末尾的版本括号段（可多段，如 `(台湾版)`、`[Remastered 2020]`）；整个专辑名都是括号时保留。
+fn strip_trailing_brackets(mut s: &str) -> &str {
+    loop {
+        s = s.trim_end();
+        let Some(last) = s.chars().last() else {
+            return s;
+        };
+        let Some(&(open, _)) = ALBUM_BRACKETS.iter().find(|(_, close)| *close == last) else {
+            return s;
+        };
+        let Some(i) = s.rfind(open) else { return s };
+        let head = s[..i].trim_end();
+        if head.is_empty() {
+            return s;
+        }
+        s = head;
+    }
+}
+
+/// 两段专辑名宽松一致：严格一致，或现场标记一致且去掉末尾括号版本说明后归一化非空相等。
+pub fn same_album_loose(a: &str, b: &str) -> bool {
+    if same_album(a, b) {
+        return true;
+    }
+    if crate::model::has_live_marker(a) != crate::model::has_live_marker(b) {
+        return false;
+    }
+    let base = |s: &str| {
+        let hw: String = s.chars().map(halfwidth).collect();
+        norm_album(strip_trailing_brackets(&hw))
+    };
+    let ba = base(a);
+    !ba.is_empty() && ba == base(b)
+}
+
 /// 归一化：小写、去空白、全角括号转半角。
 fn norm(s: &str) -> String {
     s.chars()
@@ -244,5 +305,28 @@ mod tests {
         assert!(matches_query(&s, "晴天(Live)", Some("周杰伦, 五月天")));
         assert!(!matches_query(&s, "晴天", Some("周杰伦")));
         assert!(!matches_query(&s, "晴天(Live)", Some("陈奕迅")));
+    }
+
+    #[test]
+    fn album_matching() {
+        assert!(same_album("十一月的萧邦", "十一月的萧邦"));
+        assert!(same_album("DEPART", " depart "));
+        assert!(same_album("ＡＢＣ（Live）", "abc(live)"));
+        assert!(!same_album("", ""));
+        assert!(!same_album("   ", ""));
+
+        assert!(same_album_loose("十一月的萧邦", "十一月的萧邦 (台湾版)"));
+        assert!(same_album_loose(
+            "Deliberate 犹豫",
+            "Deliberate 犹豫 (Remastered 2020)"
+        ));
+        assert!(same_album_loose("叶惠美［限定版］", "叶惠美【黑胶版】"));
+        // 录音室与现场版不能宽松匹配
+        assert!(!same_album_loose("十一月的萧邦", "十一月的萧邦 (Live)"));
+        assert!(!same_album_loose("范特西", "范特西 (演唱会)"));
+        // 无关专辑或仅前缀/子串相同
+        assert!(!same_album_loose("爱", "爱的精选"));
+        assert!(!same_album_loose("范特西", "八度空间"));
+        assert!(!same_album_loose("", "叶惠美"));
     }
 }

@@ -253,10 +253,10 @@ saved. QQ only exposes the playlists a user created: 「我喜欢」 and saved p
 
 ### `uta tag <file or directory>...`
 
-Fill in tags, cover, embedded lyrics and a matching `.lrc` for existing audio files (directories are searched recursively
+Fill in tags, album track/disc numbers, cover, embedded lyrics and a matching `.lrc` for existing audio files (directories are searched recursively
 for flac / mp3 / m4a / ogg). Title and artist come from the file's tags, or from its name (`[NN. ]title - artist`) when
-missing; a search result is used only if the title matches, the artist matches (when known) and the duration is within 5s.
-Otherwise the file is skipped and reported. Existing tag fields and `.lrc` files are never overwritten. The exit code is 1
+missing; searching also uses the album tag when present, and a result is used only if the title matches, the artist matches (when known) and the duration is within 5s.
+Otherwise the file is skipped and reported. When track/disc numbers are missing (or `0`), the album track list is looked up (with per-album caching) to fill `TRACKNUMBER`/`TRACKTOTAL`/`DISCNUMBER`/`DISCTOTAL`, etc. Existing tag fields and `.lrc` files are never overwritten. The exit code is 1
 if any file was unmatched or failed.
 
 | Option | Default | Description |

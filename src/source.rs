@@ -293,6 +293,18 @@ impl Sources {
         }
     }
 
+    /// 只取专辑曲目列表（带曲序），避免 QQ 额外请求一次专辑详情。
+    pub async fn album_songs(&self, key: &AlbumKey) -> Result<Vec<Song>> {
+        match key {
+            AlbumKey::Qq(r) => qq::album::fetch_songs(&self.qq, r)
+                .await
+                .map(|(_, songs)| songs),
+            AlbumKey::Netease(id) => netease::album::album(&self.netease, id)
+                .await
+                .map(|a| a.songs),
+        }
+    }
+
     pub async fn search_singers(
         &self,
         kind: SourceKind,

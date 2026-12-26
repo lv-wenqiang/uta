@@ -49,7 +49,7 @@ impl std::fmt::Display for SourceKind {
     }
 }
 
-/// 专辑内的曲序信息（只在专辑下载中填充，写入标签用）。
+/// 专辑内的曲序信息（专辑下载与 `uta tag` 补标签时填充，写入标签用）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Track {
     /// 在专辑曲目列表中的位置（从 1 开始）
@@ -93,7 +93,7 @@ impl Song {
 }
 
 /// `live`、`concert` 要求前后不是 ASCII 字母（排除 Alive、Olive 等）；中文标记直接匹配。
-fn has_live_marker(text: &str) -> bool {
+pub(crate) fn has_live_marker(text: &str) -> bool {
     let t = text.to_lowercase();
     if ["现场", "演唱会", "巡回", "演唱會", "現場", "巡迴"]
         .iter()

@@ -39,6 +39,7 @@ async fn find_one(sources: &Sources, path: &Path, settings: &Settings) -> Found 
         &settings.sources,
         &title,
         artist.as_deref(),
+        info.album.as_deref(),
         info.duration,
     )
     .await

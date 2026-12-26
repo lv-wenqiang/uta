@@ -262,7 +262,7 @@ pub enum Command {
         #[command(flatten)]
         common: CommonArgs,
     },
-    /// 给已有的音频文件补标签、封面、内嵌歌词与 .lrc（按标签或文件名「歌名 - 歌手」搜索匹配；已有字段不覆盖）
+    /// 给已有的音频文件补标签、曲序、封面、内嵌歌词与 .lrc（按标签或文件名「歌名 - 歌手」搜索匹配；已有字段不覆盖）
     Tag {
         /// 音频文件或目录（目录递归查找 flac / mp3 / m4a / ogg）
         #[arg(required = true, value_name = "PATH")]

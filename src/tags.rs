@@ -233,15 +233,15 @@ pub fn apply<T: Target>(tag: &mut T, data: &TagData) -> Written {
         tag.set_artists(&song.singers);
         w.basic = true;
     }
-    // 曲序只在专辑下载时有（Vorbis TRACKNUMBER/TRACKTOTAL、ID3 TRCK、MP4 trkn）
+    // 曲序（Vorbis TRACKNUMBER/TRACKTOTAL、ID3 TRCK、MP4 trkn）
     if let Some(t) = song.track {
-        if tag.track().is_none() {
+        if tag.track().is_none_or(|n| n == 0) {
             tag.set_track(t.number);
             tag.set_track_total(t.total);
             w.track = true;
         }
         if let Some((disc, discs)) = t.disc
-            && tag.disk().is_none()
+            && tag.disk().is_none_or(|n| n == 0)
         {
             tag.set_disk(disc);
             tag.set_disk_total(discs);
@@ -330,9 +330,9 @@ pub fn read_audio(path: &Path) -> Result<(FileInfo, AudioProps)> {
                     .get_string(lofty::tag::ItemKey::AlbumArtist)
                     .map(Into::into))
             }),
-            track: tag.and_then(|t| t.track()),
-            disc: tag.and_then(|t| t.disk()),
-            discs: tag.and_then(|t| t.disk_total()),
+            track: tag.and_then(|t| t.track()).filter(|&n| n > 0),
+            disc: tag.and_then(|t| t.disk()).filter(|&n| n > 0),
+            discs: tag.and_then(|t| t.disk_total()).filter(|&n| n > 0),
             compilation: tag
                 .and_then(|t| t.get_string(lofty::tag::ItemKey::FlagCompilation))
                 .is_some_and(|v| v.trim() == "1"),
@@ -609,6 +609,59 @@ mod tests {
             (vc.get("TRACKNUMBER"), vc.get("DISCNUMBER")),
             (Some("7"), Some("1"))
         );
+    }
+
+    #[test]
+    fn zero_track_and_disc_are_filled() {
+        let s = album_song(4, 10, Some((2, 2)));
+        let data = TagData {
+            song: &s,
+            lyric: None,
+            cover: None,
+        };
+
+        let mut vc = VorbisComments::default();
+        vc.push("TRACKNUMBER".into(), "0".into());
+        vc.push("DISCNUMBER".into(), "0".into());
+        assert!(apply(&mut vc, &data).track);
+        assert_eq!(
+            (vc.get("TRACKNUMBER"), vc.get("TRACKTOTAL")),
+            (Some("4"), Some("10"))
+        );
+        assert_eq!(vc.get_all("TRACKNUMBER").count(), 1);
+        assert_eq!(
+            (vc.get("DISCNUMBER"), vc.get("DISCTOTAL")),
+            (Some("2"), Some("2"))
+        );
+        assert_eq!(vc.get_all("DISCNUMBER").count(), 1);
+
+        let mut id3 = Id3v2Tag::default();
+        id3.set_track(0);
+        id3.set_disk(0);
+        assert!(apply(&mut id3, &data).track);
+        assert_eq!((id3.track(), id3.track_total()), (Some(4), Some(10)));
+        assert_eq!((id3.disk(), id3.disk_total()), (Some(2), Some(2)));
+
+        let mut ilst = Ilst::default();
+        ilst.set_track(0);
+        ilst.set_disk(0);
+        assert!(apply(&mut ilst, &data).track);
+        assert_eq!((ilst.track(), ilst.track_total()), (Some(4), Some(10)));
+        assert_eq!((ilst.disk(), ilst.disk_total()), (Some(2), Some(2)));
+
+        let (dir, path) = temp_file(
+            "flac-zero-track",
+            &flac(&["TITLE=夜曲", "TRACKNUMBER=0", "DISCNUMBER=0"]),
+        );
+        let info = read_info(&path).unwrap();
+        assert_eq!((info.track, info.disc), (None, None));
+        assert!(write_file(&path, &data).unwrap().track);
+        let info = read_info(&path).unwrap();
+        assert_eq!(
+            (info.track, info.disc, info.discs),
+            (Some(4), Some(2), Some(2))
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

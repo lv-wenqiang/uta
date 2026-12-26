@@ -150,7 +150,7 @@ fn parse_song_page(node: &Value) -> Vec<(Song, u32)> {
 }
 
 /// 取全部曲目（自动翻页），返回 (albummid, 曲目)，曲目已填好曲序。
-async fn fetch_songs(session: &Session, r: &AlbumRef) -> Result<(String, Vec<Song>)> {
+pub async fn fetch_songs(session: &Session, r: &AlbumRef) -> Result<(String, Vec<Song>)> {
     let (mid, id) = match r {
         AlbumRef::Mid(m) => (m.clone(), 0),
         AlbumRef::Id(i) => (String::new(), *i),
